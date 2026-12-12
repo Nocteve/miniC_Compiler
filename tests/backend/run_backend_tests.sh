@@ -17,9 +17,22 @@ cd "$(dirname "$0")"
 ROOT=../..
 VM_DIR="$ROOT/vm"
 BUILD=build
-MINIVM="$VM_DIR/target/debug/minivm.exe"
+if [ -z "${CC:-}" ]; then
+    if command -v cc >/dev/null 2>&1; then
+        CC=cc
+    elif command -v gcc >/dev/null 2>&1; then
+        CC=gcc
+    else
+        CC=clang
+    fi
+fi
+EXE_SUFFIX=""
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) EXE_SUFFIX=".exe" ;;
+esac
+MINIVM="$VM_DIR/target/debug/minivm$EXE_SUFFIX"
 if [ "${1:-}" = "--release" ]; then
-    MINIVM="$VM_DIR/target/release/minivm.exe"
+    MINIVM="$VM_DIR/target/release/minivm$EXE_SUFFIX"
 fi
 
 pass=0
@@ -37,13 +50,13 @@ report() {
 }
 
 # ---- 1. C 寄存器后端单元测试 ----
-gcc -std=c17 -Wall -Wextra -Werror \
+"$CC" -std=c17 -Wall -Wextra -Werror \
     -I "$ROOT/compiler/include" \
     test_codegen.c "$ROOT/compiler/src/codegen_reg.c" \
-    -o "$BUILD/test_codegen.exe"
+    -o "$BUILD/test_codegen$EXE_SUFFIX"
 report $? "build C codegen test harness"
 
-"./$BUILD/test_codegen.exe" "$BUILD"
+"./$BUILD/test_codegen$EXE_SUFFIX" "$BUILD"
 report $? "C codegen unit tests (real headers)"
 
 # ---- 2. 生成器输出 golden 比对 ----

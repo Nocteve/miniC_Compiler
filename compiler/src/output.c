@@ -20,8 +20,10 @@ static bool set_error(char *error, size_t size, const char *message, const char 
 
 bool output_make_directories(const char *path, char *error, size_t error_size) {
     if (!path || !*path) return set_error(error, error_size, "输出目录为空%s", "");
-    char *copy = strdup(path);
+    size_t path_size = strlen(path) + 1;
+    char *copy = (char *)malloc(path_size);
     if (!copy) return set_error(error, error_size, "无法分配路径内存%s", "");
+    memcpy(copy, path, path_size);
 
     for (char *p = copy + 1; *p; ++p) {
         if (*p != '/' && *p != '\\') continue;

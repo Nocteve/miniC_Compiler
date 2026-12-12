@@ -102,77 +102,561 @@ fn find_assembly(out_dir: &Path, input: &Path) -> Option<PathBuf> {
 }
 
 /// 生成汇总展示页：嵌入源程序、各阶段文件与执行结果。
-fn generate_report(out_dir: &Path, input: &Path, asm_path: &Path, result_path: &Path) {
+/// 产出为完全离线的单文件页面（内联 CSS/JS，SVG 以相对路径引用）。
+fn generate_report(
+    out_dir: &Path,
+    input: &Path,
+    asm_path: &Path,
+    result_path: &Path,
+    no_opt: bool,
+) {
+    const CSS: &str = r##"
+:root{--bg:#f4f6f8;--card:#fff;--ink:#1f2328;--muted:#66707b;--line:#e2e6ea;
+--accent:#2563eb;--accent-soft:#eff4ff;--ok:#15803d;--ok-bg:#ecfdf3;--ok-line:#bbe7c8;
+--err:#b42318;--err-bg:#fef3f2;--err-line:#fecdca;--code:#f6f8fa;--code-line:#d6dbe1}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+line-height:1.6}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px 64px}
+.hero{background:linear-gradient(135deg,#1e40af,#2563eb 55%,#3b82f6);color:#fff;padding:40px 20px 32px}
+.hero-inner{max-width:1080px;margin:0 auto}
+.hero h1{margin:0 0 8px;font-size:28px;letter-spacing:.5px}
+.hero .sub{margin:0;opacity:.85;font-size:14px}
+.chips{margin-top:14px;display:flex;flex-wrap:wrap;gap:8px}
+.chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);
+border-radius:999px;padding:4px 12px;font-size:13px}
+.chip code{background:none;color:#fff;font-family:ui-monospace,Consolas,monospace}
+nav.toc{position:sticky;top:0;z-index:10;background:rgba(255,255,255,.97);
+border-bottom:1px solid var(--line)}
+nav.toc .bar{max-width:1080px;margin:0 auto;padding:8px 20px;display:flex;align-items:center;
+gap:2px;overflow-x:auto}
+nav.toc a{white-space:nowrap;text-decoration:none;color:var(--ink);font-size:13.5px;
+padding:6px 10px;border-radius:8px}
+nav.toc a:hover{background:var(--accent-soft);color:var(--accent)}
+nav.toc .spacer{flex:1;min-width:8px}
+.btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:5px 12px;
+font-size:13px;cursor:pointer;color:var(--ink);white-space:nowrap}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+section.card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+padding:22px 24px;margin-top:22px;scroll-margin-top:64px}
+h2{font-size:19px;margin:0 0 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h3{font-size:15.5px;margin:18px 0 10px}
+.stage{font-size:12px;font-weight:600;color:var(--accent);background:var(--accent-soft);
+border-radius:6px;padding:2px 8px;letter-spacing:.5px;flex:none}
+.muted{color:var(--muted);font-size:13.5px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:16px}
+.stat{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fbfcfd}
+.stat .k{font-size:12.5px;color:var(--muted);margin-bottom:4px}
+.stat .v{font-size:22px;font-weight:700}
+.stat .s{font-size:12px;color:var(--muted);margin-top:2px}
+.badge{display:inline-block;border-radius:999px;padding:4px 14px;font-size:14px;font-weight:600}
+.badge.ok{color:var(--ok);background:var(--ok-bg);border:1px solid var(--ok-line)}
+.badge.err{color:var(--err);background:var(--err-bg);border:1px solid var(--err-line)}
+pre.code{background:var(--code);border:1px solid var(--code-line);border-radius:8px;
+padding:12px 14px;overflow:auto;font-size:13px;line-height:1.55;
+font-family:ui-monospace,SFMono-Regular,"SF Mono",Consolas,"Liberation Mono",monospace;
+counter-reset:cl;margin:10px 0}
+pre.code .cl{display:block;min-height:1.55em;counter-increment:cl;white-space:pre}
+pre.code .cl::before{content:counter(cl);display:inline-block;width:2.6em;margin-right:1em;
+color:#9aa4b2;text-align:right;user-select:none;border-right:1px solid var(--code-line);
+padding-right:.7em}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{border:1px solid var(--line);padding:7px 12px;text-align:left}
+th{background:#f2f5f8;font-weight:600}
+tbody tr:nth-child(even){background:#fafbfc}
+details{border:1px solid var(--line);border-radius:10px;padding:0;margin:12px 0;background:#fff}
+details>summary{cursor:pointer;padding:10px 14px;font-weight:600;font-size:14px;list-style:none;
+display:flex;align-items:center;gap:8px}
+details>summary::before{content:"\25B8";color:var(--accent);font-size:12px}
+details[open]>summary::before{content:"\25BE"}
+details>summary:hover{background:#f6f8fb}
+details>summary:first-child{border-radius:10px}
+details>:not(summary){margin-left:14px;margin-right:14px}
+details>:last-child{margin-bottom:14px}
+.alert{border:1px solid var(--err-line);background:var(--err-bg);border-radius:10px;
+padding:12px 16px;color:var(--err);margin:12px 0}
+.alert .loc{font-size:13px;margin-top:4px;font-family:ui-monospace,Consolas,monospace}
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:860px){.compare{grid-template-columns:1fr}}
+.panel{border:1px solid var(--line);border-radius:10px;padding:14px;background:#fbfcfd;min-width:0}
+.panel h3{margin-top:0}
+.fig{border:1px solid var(--line);border-radius:10px;background:#fff;padding:14px;text-align:center}
+.fig a{display:block;overflow-x:auto}
+.fig img{max-width:100%;height:auto}
+.fig .cap{font-size:12.5px;color:var(--muted);margin:8px 0 0}
+footer{margin-top:36px;text-align:center;color:var(--muted);font-size:12.5px}
+"##;
+    const JS: &str = r#"
+(function(){
+  function setAll(open){
+    document.querySelectorAll("details").forEach(function(d){d.open=open;});
+  }
+  var ex=document.getElementById("expand-all");
+  var cl=document.getElementById("collapse-all");
+  if(ex){ex.addEventListener("click",function(){setAll(true);});}
+  if(cl){cl.addEventListener("click",function(){setAll(false);});}
+})();
+"#;
+
+    let result_text = read_text(result_path);
+    let result_json = result_text
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    let exec_ok: Option<bool> = match &result_json {
+        Some(value) => Some(value.get("status").and_then(|s| s.as_str()) == Some("ok")),
+        None => result_text
+            .as_deref()
+            .map(|text| text.contains("\"status\": \"ok\"") || text.contains("\"status\":\"ok\"")),
+    };
+    let steps = result_json
+        .as_ref()
+        .and_then(|value| value.get("steps"))
+        .and_then(|value| value.as_u64());
+    let variables = result_json
+        .as_ref()
+        .and_then(|value| value.get("variables"))
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let error = result_json
+        .as_ref()
+        .and_then(|value| value.get("error"))
+        .filter(|value| !value.is_null())
+        .cloned();
+
+    let opt_stats = read_text(&out_dir.join("program.opt.json"))
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let asm_text = read_text(asm_path);
+    let asm_instructions = asm_text
+        .as_deref()
+        .map(|text| text.lines().filter(|line| !line.trim().is_empty()).count());
+    let (tac_value, tac_sub) = if no_opt {
+        ("—".to_string(), "以 --no-opt 关闭优化编译".to_string())
+    } else {
+        match &opt_stats {
+            Some(stats) => {
+                let before = stats.get("instructions_before").and_then(|v| v.as_u64());
+                let after = stats.get("instructions_after").and_then(|v| v.as_u64());
+                match (before, after) {
+                    (Some(before), Some(after)) if before >= after => (
+                        format!("{before} → {after}"),
+                        format!("减少 {} 条 TAC 指令", before - after),
+                    ),
+                    _ => ("—".to_string(), "优化统计不可用".to_string()),
+                }
+            }
+            None => ("—".to_string(), "未找到优化统计文件".to_string()),
+        }
+    };
+
     let mut html = String::new();
     html.push_str("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"UTF-8\">\n");
+    html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     html.push_str("<title>MiniC 编译流程报告</title>\n");
-    html.push_str(
-        "<style>\
-         body{font-family:sans-serif;margin:2em auto;max-width:960px;line-height:1.5}\
-         h1,h2{border-bottom:1px solid #ccc;padding-bottom:.2em}\
-         pre{background:#f6f8fa;border:1px solid #ddd;border-radius:6px;\
-         padding:1em;overflow:auto;white-space:pre-wrap}\
-         table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.3em .6em}\
-         .ok{color:#1a7f37}.err{color:#cf222e}\
-         </style>\n</head>\n<body>\n",
-    );
+    html.push_str("<style>");
+    html.push_str(CSS);
+    html.push_str("</style>\n</head>\n<body>\n");
+
+    html.push_str("<header class=\"hero\">\n<div class=\"hero-inner\">\n");
     html.push_str("<h1>MiniC 编译流程报告</h1>\n");
+    html.push_str("<p class=\"sub\">端到端编译流水线演示：词法 → 语法 → 语义 → TAC → CFG 优化 → 目标代码 → 虚拟机执行</p>\n");
+    html.push_str("<div class=\"chips\">\n");
     html.push_str(&format!(
-        "<p>源文件：<code>{}</code></p>\n",
+        "<span class=\"chip\">源文件：<code>{}</code></span>\n",
         escape_html(&input.display().to_string())
     ));
-
-    if let Some(result_text) = read_text(result_path) {
-        let heading = if result_text.contains("\"status\": \"ok\"")
-            || result_text.contains("\"status\":\"ok\"")
-        {
-            "<h2>执行结果</h2>\n<p class=\"ok\">执行成功</p>\n"
+    html.push_str(&format!(
+        "<span class=\"chip\">优化模式：{}</span>\n",
+        if no_opt {
+            "未启用优化（--no-opt）"
         } else {
-            "<h2>执行结果</h2>\n<p class=\"err\">执行失败（见错误信息）</p>\n"
-        };
-        html.push_str(heading);
-        html.push_str(&format!("<pre>{}</pre>\n", escape_html(&result_text)));
+            "启用优化"
+        }
+    ));
+    html.push_str("</div>\n</div>\n</header>\n");
+
+    html.push_str("<nav class=\"toc\">\n<div class=\"bar\">\n");
+    for (label, anchor) in [
+        ("总览", "#overview"),
+        ("1 源程序", "#sec-source"),
+        ("2 词法", "#sec-lex"),
+        ("3 语法", "#sec-syntax"),
+        ("4 语义", "#sec-semantic"),
+        ("5 TAC", "#sec-tac"),
+        ("6 CFG 与优化", "#sec-cfg"),
+        ("7 目标代码", "#sec-asm"),
+        ("8 执行结果", "#sec-result"),
+    ] {
+        html.push_str(&format!("<a href=\"{anchor}\">{label}</a>\n"));
     }
+    html.push_str("<span class=\"spacer\"></span>\n");
+    html.push_str("<button class=\"btn\" id=\"expand-all\" type=\"button\">展开全部</button>\n");
+    html.push_str("<button class=\"btn\" id=\"collapse-all\" type=\"button\">收起全部</button>\n");
+    html.push_str("</div>\n</nav>\n<div class=\"wrap\">\n");
+
+    html.push_str("<section class=\"card\" id=\"overview\">\n<h2>总览</h2>\n");
+    let (status_badge, status_class) = match exec_ok {
+        Some(true) => ("执行成功", "ok"),
+        Some(false) => ("执行失败", "err"),
+        None => ("未执行", "err"),
+    };
+    html.push_str("<div class=\"stats\">\n");
+    push_stat(
+        &mut html,
+        "执行状态",
+        &format!("<span class=\"badge {status_class}\">{status_badge}</span>"),
+        "",
+    );
+    push_stat(
+        &mut html,
+        "执行步数",
+        &steps.map_or_else(|| "—".to_string(), |s| s.to_string()),
+        "虚拟机目标指令步",
+    );
+    push_stat(
+        &mut html,
+        "最终变量数",
+        &variables.len().to_string(),
+        "main 最外层作用域变量",
+    );
+    push_stat(&mut html, "TAC 优化（前 → 后）", &tac_value, &tac_sub);
+    push_stat(
+        &mut html,
+        "目标指令数",
+        &asm_instructions.map_or_else(|| "—".to_string(), |n| n.to_string()),
+        "目标汇编非空行",
+    );
+    html.push_str("</div>\n</section>\n");
 
     if let Some(source_text) = read_text(input) {
-        html.push_str("<h2>源程序</h2>\n");
-        html.push_str(&format!("<pre>{}</pre>\n", escape_html(&source_text)));
+        push_section(&mut html, "sec-source", "阶段 1", "源程序");
+        html.push_str(&numbered_code(&source_text));
+        html.push_str("</section>\n");
     }
 
-    let mut sections: Vec<(&str, PathBuf)> = vec![
-        ("Token 流", out_dir.join("tokens.json")),
-        ("AST", out_dir.join("ast.json")),
-        ("符号表", out_dir.join("symbols.json")),
-        ("语义检查后的 AST", out_dir.join("checked_ast.json")),
-        ("原始 TAC", out_dir.join("program.tac")),
-        ("优化后 TAC", out_dir.join("program.opt.tac")),
-        ("优化统计", out_dir.join("program.opt.json")),
-    ];
-    sections.push(("目标代码", asm_path.to_path_buf()));
-    for (title, path) in sections {
-        if let Some(text) = read_text(&path) {
-            html.push_str(&format!("<h2>{}</h2>\n", title));
-            html.push_str(&format!("<pre>{}</pre>\n", escape_html(&text)));
+    if let Some(tokens_text) = read_text(&out_dir.join("tokens.json")) {
+        push_section(&mut html, "sec-lex", "阶段 2", "词法分析 · Token 流");
+        let formatted = pretty_json(&tokens_text);
+        push_details(
+            &mut html,
+            &format!("查看 Token 流 JSON（{} 行）", formatted.lines().count()),
+            false,
+            &numbered_code(&formatted),
+        );
+        html.push_str("</section>\n");
+    }
+
+    push_section(&mut html, "sec-syntax", "阶段 3", "语法分析 · AST");
+    if let Some(ast_text) = read_text(&out_dir.join("ast.json")) {
+        let formatted = pretty_json(&ast_text);
+        push_details(
+            &mut html,
+            &format!("查看 AST JSON（{} 行）", formatted.lines().count()),
+            false,
+            &numbered_code(&formatted),
+        );
+    }
+    if out_dir.join("ast.svg").is_file() {
+        html.push_str(&figure_html(
+            "ast.svg",
+            "AST 图",
+            "点击查看原图（新标签页打开）",
+        ));
+    }
+    html.push_str("</section>\n");
+
+    push_section(&mut html, "sec-semantic", "阶段 4", "语义分析 · 符号表");
+    if let Some(symbols_text) = read_text(&out_dir.join("symbols.json")) {
+        let formatted = pretty_json(&symbols_text);
+        push_details(
+            &mut html,
+            &format!("查看符号表 JSON（{} 行）", formatted.lines().count()),
+            false,
+            &numbered_code(&formatted),
+        );
+    }
+    if let Some(checked_text) = read_text(&out_dir.join("checked_ast.json")) {
+        push_details(
+            &mut html,
+            "语义检查后的 AST（checked_ast.json）",
+            false,
+            &numbered_code(&pretty_json(&checked_text)),
+        );
+    }
+    html.push_str("</section>\n");
+
+    push_section(&mut html, "sec-tac", "阶段 5", "TAC 中间代码");
+    html.push_str("<div class=\"compare\">\n");
+    let mut panels = Vec::new();
+    if let Some(text) = read_text(&out_dir.join("program.tac")) {
+        panels.push(("原始 TAC", text));
+    }
+    if let Some(text) = read_text(&out_dir.join("program.opt.tac")) {
+        panels.push(("优化后 TAC", text));
+    }
+    for (title, text) in &panels {
+        html.push_str("<div class=\"panel\">\n");
+        html.push_str(&format!("<h3>{}</h3>\n", escape_html(title)));
+        html.push_str(&numbered_code(text));
+        html.push_str("</div>\n");
+    }
+    html.push_str("</div>\n");
+    if let Some(stats) = &opt_stats {
+        let mut table =
+            String::from("<table><thead><tr><th>优化项</th><th>数量</th></tr></thead><tbody>");
+        for (key, label) in [
+            ("instructions_before", "优化前 TAC 指令数"),
+            ("instructions_after", "优化后 TAC 指令数"),
+            ("blocks_before", "优化前基本块数"),
+            ("blocks_after", "优化后基本块数"),
+            ("constant_folds", "常量折叠"),
+            ("constant_propagations", "常量传播"),
+            ("branches_simplified", "分支化简"),
+            ("unreachable_blocks_removed", "删除不可达基本块"),
+            ("dead_temporary_instructions_removed", "删除死临时变量指令"),
+            ("rounds", "优化迭代轮数"),
+        ] {
+            if let Some(value) = stats.get(key).and_then(|v| v.as_u64()) {
+                table.push_str(&format!("<tr><td>{}</td><td>{}</td></tr>", label, value));
+            }
         }
-    }
-
-    for (title, image) in [
-        ("AST 图", "ast.svg"),
-        ("原始 CFG", "program.cfg.svg"),
-        ("优化后 CFG", "program.opt.cfg.svg"),
-    ] {
-        if out_dir.join(image).is_file() {
-            html.push_str(&format!("<h2>{}</h2>\n", title));
-            html.push_str(&format!("<img src=\"{}\" alt=\"{}\" style=\"max-width:100%;overflow:auto;border:1px solid #ddd\">\n", image, title));
+        table.push_str("</tbody></table>");
+        let mut body = table;
+        if let Some(stats_text) = read_text(&out_dir.join("program.opt.json")) {
+            body.push_str(&format!(
+                "<p class=\"muted\">原始统计 JSON：</p>{}",
+                numbered_code(&pretty_json(&stats_text))
+            ));
         }
+        push_details(&mut html, "优化统计详情（program.opt.json）", false, &body);
+    }
+    html.push_str("</section>\n");
+
+    push_section(&mut html, "sec-cfg", "阶段 6", "CFG 与控制流优化");
+    let mut cfgs = Vec::new();
+    if out_dir.join("program.cfg.svg").is_file() {
+        cfgs.push(("program.cfg.svg", "原始 CFG"));
+    }
+    if out_dir.join("program.opt.cfg.svg").is_file() {
+        cfgs.push(("program.opt.cfg.svg", "优化后 CFG"));
+    }
+    if !cfgs.is_empty() {
+        html.push_str("<div class=\"compare\">\n");
+        for (file, title) in &cfgs {
+            html.push_str("<div class=\"panel\">\n");
+            html.push_str(&figure_html(file, title, "点击查看原图（新标签页打开）"));
+            html.push_str("</div>\n");
+        }
+        html.push_str("</div>\n");
+    }
+    html.push_str("</section>\n");
+
+    if let Some(text) = &asm_text {
+        push_section(&mut html, "sec-asm", "阶段 7", "目标代码生成");
+        html.push_str(&numbered_code(text));
+        html.push_str("</section>\n");
     }
 
-    html.push_str("</body>\n</html>\n");
+    push_section(&mut html, "sec-result", "阶段 8", "执行结果");
+    html.push_str(&format!(
+        "<p><span class=\"badge {status_class}\">{status_badge}</span></p>\n"
+    ));
+    if let Some(error) = &error {
+        html.push_str(&error_alert_html(error));
+    }
+    html.push_str("<h3>最终变量</h3>\n");
+    html.push_str(&variables_table_html(&variables));
+    if let Some(text) = &result_text {
+        push_details(
+            &mut html,
+            "原始 result JSON",
+            false,
+            &numbered_code(&pretty_json(text)),
+        );
+    }
+    let stem = asm_path.file_stem().unwrap_or_default().to_string_lossy();
+    if let Some(trace_text) = read_text(&out_dir.join(format!("{stem}.trace.jsonl"))) {
+        const TRACE_LIMIT: usize = 500;
+        let lines: Vec<&str> = trace_text.lines().take(TRACE_LIMIT).collect();
+        let mut body = numbered_code(&lines.join("\n"));
+        if trace_text.lines().count() > TRACE_LIMIT {
+            body.push_str(&format!(
+                "<p class=\"muted\">仅显示前 {TRACE_LIMIT} 条轨迹，完整内容见 {}.trace.jsonl。</p>",
+                escape_html(&stem)
+            ));
+        }
+        push_details(
+            &mut html,
+            &format!("执行轨迹 trace（{} 条）", trace_text.lines().count()),
+            false,
+            &body,
+        );
+    }
+    html.push_str("</section>\n");
+
+    html.push_str(
+        "<footer>MiniC 编译器 · minicc + minivm 自动生成 · 本页面完全离线，无外部依赖</footer>\n",
+    );
+    html.push_str("</div>\n<script>");
+    html.push_str(JS);
+    html.push_str("</script>\n</body>\n</html>\n");
+
     let report_path = out_dir.join("report.html");
     match std::fs::write(&report_path, html) {
         Ok(()) => println!("minic: report written to {}", report_path.display()),
         Err(error) => eprintln!("minic: warning: cannot write report: {error}"),
     }
+}
+
+fn push_stat(html: &mut String, label: &str, value: &str, sub: &str) {
+    html.push_str("<div class=\"stat\">\n");
+    html.push_str(&format!("<div class=\"k\">{}</div>\n", escape_html(label)));
+    html.push_str(&format!("<div class=\"v\">{}</div>\n", value));
+    if !sub.is_empty() {
+        html.push_str(&format!("<div class=\"s\">{}</div>\n", escape_html(sub)));
+    }
+    html.push_str("</div>\n");
+}
+
+fn push_section(html: &mut String, id: &str, stage: &str, title: &str) {
+    html.push_str(&format!("<section class=\"card\" id=\"{id}\">\n"));
+    html.push_str(&format!(
+        "<h2><span class=\"stage\">{}</span>{}</h2>\n",
+        escape_html(stage),
+        escape_html(title)
+    ));
+}
+
+fn push_details(html: &mut String, summary: &str, open: bool, body: &str) {
+    let open_attr = if open { " open" } else { "" };
+    html.push_str(&format!(
+        "<details{open_attr}><summary>{}</summary>\n{}</details>\n",
+        escape_html(summary),
+        body
+    ));
+}
+
+fn numbered_code(text: &str) -> String {
+    let mut out = String::from("<pre class=\"code\">");
+    for line in text.lines() {
+        out.push_str("<span class=\"cl\">");
+        if line.is_empty() {
+            out.push('\u{200B}');
+        } else {
+            out.push_str(&escape_html(line));
+        }
+        out.push_str("</span>");
+    }
+    out.push_str("</pre>");
+    out
+}
+
+fn pretty_json(text: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(value) => serde_json::to_string_pretty(&value).unwrap_or_else(|_| text.to_string()),
+        Err(_) => text.to_string(),
+    }
+}
+
+fn figure_html(file: &str, title: &str, caption: &str) -> String {
+    format!(
+        "<figure class=\"fig\"><a href=\"{file}\" target=\"_blank\" rel=\"noopener\"\
+         ><img src=\"{file}\" alt=\"{title}\"></a>\
+         <figcaption class=\"cap\">{title} · {caption}</figcaption></figure>\n",
+        file = escape_html(file),
+        title = escape_html(title),
+        caption = escape_html(caption)
+    )
+}
+
+fn variables_table_html(variables: &[serde_json::Value]) -> String {
+    if variables.is_empty() {
+        return "<p class=\"muted\">没有可展示的最终变量。</p>\n".to_string();
+    }
+    let mut html = String::from(
+        "<table><thead><tr><th>变量</th><th>类型</th><th>最终值</th><th>内部名</th></tr></thead><tbody>\n",
+    );
+    for variable in variables {
+        let name = variable
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or("—");
+        let type_name = variable
+            .get("type")
+            .and_then(|value| value.as_str())
+            .unwrap_or("—");
+        let value = variable
+            .get("value")
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "—".to_string());
+        let ir_name = variable
+            .get("ir_name")
+            .and_then(|value| value.as_str())
+            .unwrap_or("—");
+        html.push_str(&format!(
+            "<tr><td><code>{}</code></td><td>{}</td><td><code>{}</code></td><td><code>{}</code></td></tr>\n",
+            escape_html(name),
+            escape_html(type_name),
+            escape_html(&value),
+            escape_html(ir_name)
+        ));
+    }
+    html.push_str("</tbody></table>\n");
+    html
+}
+
+fn error_alert_html(error: &serde_json::Value) -> String {
+    let category = error
+        .get("category")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let label = match category {
+        "runtime" => "运行时错误",
+        "target" => "目标代码错误",
+        _ => "执行错误",
+    };
+    let kind = error
+        .get("kind")
+        .and_then(|value| value.as_str())
+        .unwrap_or("unknown");
+    let message = error
+        .get("message")
+        .and_then(|value| value.as_str())
+        .unwrap_or("未知错误");
+    let mut html = format!(
+        "<div class=\"alert\"><strong>{}（{}）</strong>：{}",
+        label,
+        escape_html(kind),
+        escape_html(message)
+    );
+    if let Some(location) = error.get("location") {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(file) = location.get("file").and_then(|value| value.as_str()) {
+            parts.push(file.to_string());
+        }
+        if let Some(line) = location.get("line").and_then(|value| value.as_u64()) {
+            let mut position = format!("第 {line} 行");
+            if let Some(column) = location.get("column").and_then(|value| value.as_u64()) {
+                position.push_str(&format!("，第 {column} 列"));
+            }
+            parts.push(position);
+        }
+        if let Some(asm_line) = location.get("asm_line").and_then(|value| value.as_u64()) {
+            parts.push(format!("目标指令行 {asm_line}"));
+        }
+        if !parts.is_empty() {
+            html.push_str(&format!(
+                "<div class=\"loc\">源位置：{}</div>",
+                escape_html(&parts.join(" · "))
+            ));
+        }
+    }
+    if let Some(steps) = error.get("steps").and_then(|value| value.as_u64()) {
+        html.push_str(&format!("<div class=\"loc\">出错时已执行 {steps} 步</div>"));
+    }
+    html.push_str("</div>\n");
+    html
 }
 
 fn main() -> ExitCode {
@@ -306,11 +790,11 @@ fn main() -> ExitCode {
     vm_args.push(trace_path.to_string_lossy().into_owned());
     if let Err((message, code)) = run_command(&minivm_path, &vm_args, "minivm") {
         eprintln!("minic: [minivm] {message}");
-        generate_report(&out_dir_path, &input_path, &asm_path, &result_path);
+        generate_report(&out_dir_path, &input_path, &asm_path, &result_path, no_opt);
         return code;
     }
 
     // 3. 汇总展示页
-    generate_report(&out_dir_path, &input_path, &asm_path, &result_path);
+    generate_report(&out_dir_path, &input_path, &asm_path, &result_path, no_opt);
     ExitCode::SUCCESS
 }

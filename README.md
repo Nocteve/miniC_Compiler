@@ -24,7 +24,7 @@ MiniC 源程序
 - 常量折叠、跨基本块常量传播、分支化简、不可达代码和死亡临时变量消除；
 - 基于课件 `C--Reg` 的寄存器目标代码；
 - Rust 虚拟机、32 位整数溢出和除零检查、执行轨迹及步数保护；
-- AST/CFG 的 SVG 图和完整 `report.html`；
+- AST/CFG 的 SVG 图，以及带流水线导航、统计摘要、变量表格、折叠代码区和优化对比的离线 `report.html`；
 - 词法、语法、语义、目标代码和运行时错误诊断。
 
 当前语言规格不包含函数、数组和 `return`。
@@ -35,7 +35,8 @@ MiniC 源程序
 - CMake 3.20 及以上；
 - Rust stable 与 Cargo；
 - 运行端到端测试需要 Python 3；
-- Windows 后端 shell 测试需要 Git Bash。
+- 后端 shell 测试需要 Bash、`jq` 和常用 Unix 工具，Windows 可使用 Git Bash；
+- 后端测试自动检测 `cc`、GCC 或 Clang，也可通过环境变量 `CC` 指定编译器。
 
 可视化直接生成 SVG/HTML，不需要 Graphviz。
 
@@ -56,7 +57,16 @@ build/bin/minivm.exe
 build/bin/minic.exe
 ```
 
-其他平台使用相应的 CMake 生成器，可执行文件位于 `build/bin/`。
+Linux 和 macOS 使用对应平台的默认 CMake 生成器：
+
+```bash
+cmake -S . -B build
+cmake --build build -j4
+```
+
+可执行文件统一位于 `build/bin/`。C 与 Rust 源码均按源码级跨平台设计，需要在每个操作系统上分别构建；同一份 `.asm` 和 `.map.json` 可交给对应平台的虚拟机执行。
+
+当前已在 Windows 上完成完整验证；在 WSL2 Ubuntu 中使用原生 Linux GCC 以严格 C17 和 `-Werror` 构建全部 C 编译器源码、运行三个正式示例及语义错误用例，并确认生成的目标汇编与 Windows 一致。Rust 虚拟机的 Linux 构建以及 macOS 构建仍需在具备相应工具链的环境中实测。
 
 ## 完整编译与执行
 

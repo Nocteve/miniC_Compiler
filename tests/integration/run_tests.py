@@ -96,6 +96,14 @@ class IntegrationSuite:
         html = (out / "report.html").read_text(encoding="utf-8")
         for section in ["源程序", "Token 流", "AST", "符号表", "原始 TAC", "优化后 TAC", "目标代码", "执行结果", "AST 图", "原始 CFG", "优化后 CFG"]:
             self.check(section in html, f"HTML 缺少 {section}")
+        for feature in ["最终变量", "执行步数", "优化统计", "展开全部", "收起全部", "@media", "<nav", "<table"]:
+            self.check(feature in html, f"HTML 缺少演示功能: {feature}")
+        self.check(html.count("<details") >= 5, "HTML 长篇阶段输出未充分折叠")
+        self.check("查看 Token 流 JSON（1 行）" not in html, "HTML 格式化 JSON 的行数统计错误")
+        self.check('src="ast.svg"' in html, "HTML 未引用本地 AST SVG")
+        self.check('src="program.cfg.svg"' in html, "HTML 未引用本地原始 CFG SVG")
+        self.check('src="program.opt.cfg.svg"' in html, "HTML 未引用本地优化 CFG SVG")
+        self.check('src="http' not in html and 'href="http' not in html, "HTML 依赖外部资源")
 
     def valid_program(self, source, output_name, expected):
         optimized, _ = self.run(source, output_name)
@@ -128,6 +136,11 @@ class IntegrationSuite:
         self.check(result["error"]["location"]["line"] == line, f"{filename} 源码行号错误")
         self.check(filename in result["error"]["location"]["file"], f"{filename} 未映射到源文件")
         self.check(f":{line}:" in process.stderr, f"{filename} 终端未显示源码行号: {process.stderr}")
+        report = out / "report.html"
+        self.check(report.is_file(), f"{filename} 缺少运行时错误展示页")
+        html = report.read_text(encoding="utf-8")
+        for marker in ["执行结果", kind, filename, str(line)]:
+            self.check(marker in html, f"{filename} 错误展示页缺少 {marker}")
 
     def execute(self):
         examples = self.root / "examples"
