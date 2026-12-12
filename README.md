@@ -1,1 +1,172 @@
-# miniC_Compiler
+# MiniC 简化编译器
+
+本项目实现《编译原理课程设计》要求的完整编译流水线，采用 C17 编写编译器主体、Rust 编写寄存器虚拟机和统一运行驱动。
+
+```text
+MiniC 源程序
+→ Token 序列
+→ AST
+→ 语义检查与符号表
+→ 三地址码 TAC
+→ CFG 与优化
+→ 寄存器目标代码
+→ Rust 虚拟机执行结果
+```
+
+## 功能
+
+- `int`、`bool`、变量声明、初始化、默认初始化和赋值；
+- 算术、关系、相等和逻辑表达式；
+- `if`、`if-else`、`while` 和嵌套作用域；
+- 严格类型检查、未声明及重复声明检查；
+- `&&`、`||` 短路求值；
+- 七类 TAC、基本块和控制流图；
+- 常量折叠、跨基本块常量传播、分支化简、不可达代码和死亡临时变量消除；
+- 基于课件 `C--Reg` 的寄存器目标代码；
+- Rust 虚拟机、32 位整数溢出和除零检查、执行轨迹及步数保护；
+- AST/CFG 的 SVG 图和完整 `report.html`；
+- 词法、语法、语义、目标代码和运行时错误诊断。
+
+当前语言规格不包含函数、数组和 `return`。
+
+## 环境要求
+
+- 支持 C17 的 GCC 或兼容编译器；
+- CMake 3.20 及以上；
+- Rust stable 与 Cargo；
+- 运行端到端测试需要 Python 3；
+- Windows 后端 shell 测试需要 Git Bash。
+
+可视化直接生成 SVG/HTML，不需要 Graphviz。
+
+## 构建
+
+Windows + MinGW：
+
+```bash
+cmake -S . -B build -G "MinGW Makefiles"
+cmake --build build -j4
+```
+
+生成程序：
+
+```text
+build/bin/minicc.exe
+build/bin/minivm.exe
+build/bin/minic.exe
+```
+
+其他平台使用相应的 CMake 生成器，可执行文件位于 `build/bin/`。
+
+## 完整编译与执行
+
+```bash
+./build/bin/minic.exe run examples/01_basic.mc --out-dir results/01_basic
+./build/bin/minic.exe run examples/02_logic.mc --out-dir results/02_logic
+./build/bin/minic.exe run examples/03_while.mc --out-dir results/03_while
+```
+
+`minic` 自动调用同目录下的 `minicc` 和 `minivm`。也可以通过 `--minicc`、`--minivm` 指定路径。
+
+使用未优化 TAC 生成目标代码：
+
+```bash
+./build/bin/minic.exe run examples/01_basic.mc \
+  --out-dir results/01_basic_noopt --no-opt
+```
+
+打开结果目录中的 `report.html`，可以查看源程序、各阶段数据、目标代码、执行结果以及 AST/CFG 图。
+
+## 分阶段运行
+
+```bash
+./build/bin/minicc.exe lex examples/01_basic.mc --out-dir results/lex
+./build/bin/minicc.exe parse examples/01_basic.mc --out-dir results/parse
+./build/bin/minicc.exe check examples/01_basic.mc --out-dir results/check
+./build/bin/minicc.exe ir examples/01_basic.mc --out-dir results/ir
+./build/bin/minicc.exe compile examples/01_basic.mc --out-dir results/compile
+```
+
+直接执行目标代码：
+
+```bash
+./build/bin/minivm.exe results/compile/program.asm \
+  --map results/compile/program.map.json \
+  --output results/compile/program.result.json \
+  --trace results/compile/program.trace.jsonl
+```
+
+常用虚拟机参数：
+
+- `--max-steps N`：修改最大执行步数；
+- `--all-variables`：输出非 `main` 最外层作用域变量；
+- `--output FILE`：保存结果 JSON；
+- `--trace FILE`：保存 JSONL 执行轨迹。
+
+## 结果文件
+
+每次完整执行生成：
+
+| 文件 | 内容 |
+|---|---|
+| `tokens.json` | Token 序列及源位置 |
+| `ast.json`、`checked_ast.json` | 原始及语义标注 AST |
+| `symbols.json` | 符号表和作用域树 |
+| `program.tac` | 原始三地址码 |
+| `program.opt.tac` | 优化后三地址码 |
+| `program.cfg.json/svg` | 原始控制流图 |
+| `program.opt.cfg.json/svg` | 优化后控制流图 |
+| `program.opt.json` | 优化统计 |
+| `program.asm` | 寄存器目标代码 |
+| `program.map.json` | TAC、目标代码、源位置及变量映射 |
+| `program.result.json` | 执行状态、最终变量或错误 |
+| `program.trace.jsonl` | 执行轨迹 |
+| `ast.svg` | AST 图 |
+| `report.html` | 完整流程展示页 |
+
+错误程序保留错误发生前的阶段输出，并生成 `errors.json`。
+
+## 测试
+
+```bash
+ctest --test-dir build --output-on-failure
+cargo test --manifest-path vm/Cargo.toml
+```
+
+测试包括：
+
+- 前端 38 个测试、358 项检查；
+- 公共基础设施和语义分析 2411 项检查；
+- TAC、CFG、优化 252 项检查；
+- Rust 虚拟机 42 个测试；
+- 后端 19 个测试，其中 C 代码生成包含 82 项断言；
+- 端到端集成测试：三个正式示例、优化等价性、错误阶段、运行时源位置、结果文件、HTML/SVG 和重复编译确定性。
+
+## 正式示例结果
+
+| 示例 | 最终变量 |
+|---|---|
+| `01_basic.mc` | `a=4, b=5, c=14, same=true` |
+| `02_logic.mc` | `a=0, b=11, flag=true` |
+| `03_while.mc` | `n=0, sum=15, running=false` |
+
+## 文档
+
+- [MiniC 语言规格](docs/MiniC语言规格说明书.md)
+- [TAC、CFG 与优化规格](docs/TAC与优化规格说明书.md)
+- [寄存器目标指令集与虚拟机规格](docs/寄存器目标指令集与虚拟机规格说明书.md)
+- [系统架构与模块接口](docs/系统架构与模块接口设计.md)
+- [测试与验收方案](docs/测试与验收方案.md)
+- [总体设计与验收报告](reports/小组总体设计与验收报告.md)
+
+## 项目结构
+
+```text
+compiler/       C17 编译器主体
+vm/             Rust 虚拟机与统一驱动
+examples/       三个正式验收源程序
+tests/          单元、后端及端到端测试
+docs/           语言、IR、目标机、架构和验收设计
+reports/        总体设计与验收报告
+results/        运行后生成的阶段输出（不纳入版本控制）
+```

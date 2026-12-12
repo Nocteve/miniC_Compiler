@@ -1,0 +1,24 @@
+{
+  "error": {
+    "category": "runtime",
+    "kind": "overflow",
+    "location": {
+      "asm_index": 3,
+      "asm_line": 9
+    },
+    "message": "addition overflow: 2147483647 + 1",
+    "steps": 3
+  },
+  "exit_code": 1,
+  "status": "runtime-error",
+  "steps": 3,
+  "target": "cminus-reg-v1",
+  "variables": [
+    {
+      "ir_name": "v1",
+      "name": "v1",
+      "type": "int",
+      "value": 0
+    }
+  ]
+}

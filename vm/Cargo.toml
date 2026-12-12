@@ -1,0 +1,21 @@
+[package]
+name = "minivm"
+version = "0.1.0"
+edition = "2021"
+description = "MiniC register-target virtual machine (cminus-reg-v1) and unified driver"
+
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157" }
+
+[lib]
+name = "minivm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "minivm"
+path = "src/bin/minivm.rs"
+
+[[bin]]
+name = "minic"
+path = "src/bin/minic.rs"

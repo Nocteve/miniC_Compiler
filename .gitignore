@@ -1,0 +1,8 @@
+build/
+results/
+vm/target/
+*.exe
+*.obj
+*.o
+*.pdb
+.DS_Store

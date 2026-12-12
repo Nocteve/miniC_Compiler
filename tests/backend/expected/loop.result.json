@@ -1,0 +1,21 @@
+{
+  "error": null,
+  "exit_code": 0,
+  "status": "ok",
+  "steps": 64,
+  "target": "cminus-reg-v1",
+  "variables": [
+    {
+      "ir_name": "v1",
+      "name": "v1",
+      "type": "int",
+      "value": 0
+    },
+    {
+      "ir_name": "v2",
+      "name": "v2",
+      "type": "int",
+      "value": 15
+    }
+  ]
+}

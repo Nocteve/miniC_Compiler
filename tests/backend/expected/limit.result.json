@@ -1,0 +1,17 @@
+{
+  "error": {
+    "category": "target",
+    "kind": "execution-limit",
+    "location": {
+      "asm_index": 1,
+      "asm_line": 5
+    },
+    "message": "execution step limit (100) exceeded",
+    "steps": 100
+  },
+  "exit_code": 3,
+  "status": "execution-limit",
+  "steps": 100,
+  "target": "cminus-reg-v1",
+  "variables": []
+}

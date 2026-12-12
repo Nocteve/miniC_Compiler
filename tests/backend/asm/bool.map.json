@@ -1,0 +1,10 @@
+{
+  "target": "cminus-reg-v1",
+  "source": "bool.mc",
+  "instructions": [],
+  "registers": [],
+  "variables": [
+    {"ir_name": "v1", "name": "flag", "type": "bool", "scope_id": 1, "main_outer": true},
+    {"ir_name": "v2", "name": "same", "type": "bool", "scope_id": 1, "main_outer": true}
+  ]
+}
