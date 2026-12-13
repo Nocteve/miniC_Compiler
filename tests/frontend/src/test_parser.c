@@ -431,6 +431,19 @@ static void test_rejects_bad_entry(void) {
     }
 }
 
+static void test_non_keyword_identifier_assign_allowed(void) {
+    ParseResult r = parse_string(
+        "int main() {\n"
+        "    int print = 1;\n"
+        "    print = print + 2;\n"
+        "}\n");
+    CHECK(r.parse_ok);
+    CHECK(r.program != NULL);
+    CHECK(r.program->body->count == 2);
+    CHECK(r.program->body->items[1]->kind == AST_ASSIGN);
+    parse_result_free(&r);
+}
+
 static void test_parse_error_stops_before_semantic_stage(void) {
     /* 词法失败时不得进行语法分析（规格 4.1 节） */
     LexResult lex = lex_string("int a = 1 @ 2;");
@@ -460,4 +473,5 @@ REGISTER_TEST(test_rejects_comma_declaration)
 REGISTER_TEST(test_rejects_expression_statement)
 REGISTER_TEST(test_rejects_chained_assignment)
 REGISTER_TEST(test_rejects_bad_entry)
+REGISTER_TEST(test_non_keyword_identifier_assign_allowed)
 REGISTER_TEST(test_parse_error_stops_before_semantic_stage)

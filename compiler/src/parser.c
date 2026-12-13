@@ -359,15 +359,14 @@ static AstNode *parse_assignment(Parser *p) {
     const Token *semi;
     AstAssign *assign;
 
-    if (is_unsupported_statement_word(name->lexeme)) {
-        parser_error_at(p, name, "MiniC 不支持 \"%s\" 语句", name->lexeme);
-        parser_synchronize(p);
-        return NULL;
-    }
     if (!parser_check(p, TOK_ASSIGN)) {
-        parser_error_at(p, name,
-                        "表达式不能单独作为语句；MiniC 只支持赋值语句（\"%s = ...;\"），"
-                        "赋值也不能作为表达式", name->lexeme);
+        if (is_unsupported_statement_word(name->lexeme)) {
+            parser_error_at(p, name, "MiniC 不支持 \"%s\" 语句", name->lexeme);
+        } else {
+            parser_error_at(p, name,
+                            "表达式不能单独作为语句；MiniC 只支持赋值语句（\"%s = ...;\"），"
+                            "赋值也不能作为表达式", name->lexeme);
+        }
         parser_synchronize(p);
         return NULL;
     }

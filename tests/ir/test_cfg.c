@@ -220,6 +220,51 @@ static void test_svg_output(void) {
     free(tac);
 }
 
+static void test_asymmetric_if_else_not_back_edge(void) {
+    /* 非对称 if-else：then 直接跳汇合块，else 内再嵌套 if-else，
+     * 所有前向汇合边均不得被误判为循环回边。 */
+    AstNode *inner_if = ir_if(
+        ir_var("c2", MINIC_TYPE_BOOL),
+        ir_block2(ir_assign("a", ir_int(2)), NULL),
+        ir_block2(ir_assign("a", ir_int(3)), NULL));
+    AstNode *items[] = {
+        ir_decl("a", MINIC_TYPE_INT, ir_int(0)),
+        ir_decl("c1", MINIC_TYPE_BOOL, ir_bool(true)),
+        ir_decl("c2", MINIC_TYPE_BOOL, ir_bool(false)),
+        ir_if(ir_var("c1", MINIC_TYPE_BOOL),
+              ir_block2(ir_assign("a", ir_int(1)), NULL),
+              ir_block2(inner_if, NULL)),
+    };
+    TacProgram *tac = generate_tac(ir_program(ir_block(items, 4)));
+    if (!tac)
+        return;
+    Cfg *cfg = build_ok(tac);
+    for (size_t u = 0; u < cfg->block_count + 2; u++) {
+        for (size_t k = 0; k < cfg->blocks[u].successor_count; k++) {
+            size_t v = cfg->blocks[u].successors[k].node;
+            CHECK(!cfg_is_back_edge(cfg, u, v));
+        }
+    }
+    cfg_destroy(cfg);
+    tac_program_destroy(tac);
+    free(tac);
+}
+
+static void test_empty_program_cfg(void) {
+    IrTacBuilder builder;
+    ir_tac_init(&builder);
+    Cfg *cfg = build_ok(&builder.prog);
+    CHECK(cfg->block_count == 0);
+    CHECK(edge_exists(&cfg->blocks[cfg->entry_node], cfg->exit_node, CFG_EDGE_FALLTHROUGH));
+    bool *unreachable = cfg_unreachable_nodes(cfg);
+    CHECK(unreachable != NULL);
+    CHECK(!unreachable[cfg->entry_node]);
+    CHECK(!unreachable[cfg->exit_node]);
+    free(unreachable);
+    cfg_destroy(cfg);
+    ir_tac_destroy(&builder);
+}
+
 int main(void) {
     test_linear_blocks();
     test_if_else_edges();
@@ -228,5 +273,7 @@ int main(void) {
     test_label_block_lookup();
     test_json_output();
     test_svg_output();
+    test_asymmetric_if_else_not_back_edge();
+    test_empty_program_cfg();
     return ir_test_summary() ? 1 : 0;
 }

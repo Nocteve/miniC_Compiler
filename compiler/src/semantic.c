@@ -398,9 +398,10 @@ static void check_statement(SemContext *ctx, AstNode *node, ScopeId scope)
     }
 }
 
-bool semantic_analyze(AstProgram *program,
-                      SemanticInfo **out_semantic,
-                      DiagnosticList *diagnostics)
+bool semantic_analyze_with_symbols(AstProgram *program,
+                                   SemanticInfo **out_semantic,
+                                   SymbolTable **out_symbols,
+                                   DiagnosticList *diagnostics)
 {
     Compilation *compilation;
     SemanticInfo *info;
@@ -408,6 +409,9 @@ bool semantic_analyze(AstProgram *program,
     uint64_t max_id;
     ScopeId root;
 
+    if (out_symbols != NULL) {
+        *out_symbols = NULL;
+    }
     if (out_semantic == NULL || program == NULL || diagnostics == NULL) {
         return false;
     }
@@ -466,12 +470,23 @@ bool semantic_analyze(AstProgram *program,
     info->root_scope = root;
     annotate(&ctx, &program->base, MINIC_TYPE_INVALID, 0, root);
     if (program->body != NULL) {
+        annotate(&ctx, &program->body->base, MINIC_TYPE_INVALID, 0, root);
         check_block_items(&ctx, program->body, root, true);
     }
 
+    if (!ctx.oom && out_symbols != NULL) {
+        *out_symbols = info->symbols;
+    }
     if (ctx.oom || diag_count(diagnostics) > 0) {
         return false;
     }
     *out_semantic = info;
     return true;
+}
+
+bool semantic_analyze(AstProgram *program,
+                      SemanticInfo **out_semantic,
+                      DiagnosticList *diagnostics)
+{
+    return semantic_analyze_with_symbols(program, out_semantic, NULL, diagnostics);
 }

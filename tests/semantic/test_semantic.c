@@ -221,7 +221,8 @@ static void test_valid_program_annotations(void)
     CHECK(s2->type == MINIC_TYPE_BOOL && s2->scope_id == 1 && s2->main_outer);
     CHECK(s3->type == MINIC_TYPE_INT && s3->scope_id == 2 && !s3->main_outer);
 
-    /* 作用域树：2 号作用域父节点为 1 号，3 号（if 分支块）父节点为 1 号 */
+    /* 作用域树：根块 2 号节点标注为 1 号作用域，2/3 号作用域父节点为 1 号 */
+    CHECK(SCOPE_OF(info, 2) == 1);
     CHECK(scope_get(info->symbols, 2)->parent == 1);
     CHECK(scope_get(info->symbols, 3)->parent == 1);
     CHECK(SCOPE_OF(info, 15) == 3); /* if 的 then 分支块引入 3 号作用域 */
@@ -537,6 +538,30 @@ static void test_nested_scope_chain_lookup(void)
     compilation_destroy(c);
 }
 
+static void test_semantic_error_exports_partial_symbols(void)
+{
+    Compilation *c = compilation_create("partial.mc", "x");
+    DiagnosticList diags;
+    SemanticInfo *info = NULL;
+    SymbolTable *symbols = NULL;
+    AstNode *items[2];
+    AstProgram *program;
+
+    diag_list_init(&diags, c);
+    items[0] = (AstNode *)make_decl(c, 3, 2, 9, AST_TYPE_INT, "a",
+                                    (AstNode *)make_int(c, 4, 2, 13, 1));
+    items[1] = (AstNode *)make_decl(c, 5, 3, 9, AST_TYPE_BOOL, "flag",
+                                    (AstNode *)make_int(c, 6, 3, 17, 2));
+    program = make_program(c, 1, make_block(c, 2, 1, items, 2));
+
+    CHECK(!semantic_analyze_with_symbols(program, &info, &symbols, &diags));
+    CHECK(info == NULL);
+    CHECK(symbols != NULL);
+    CHECK(symbol_count(symbols) == 2);
+    CHECK(diag_count(&diags) == 1);
+    compilation_destroy(c);
+}
+
 void suite_semantic(void)
 {
     test_valid_program_annotations();
@@ -550,4 +575,5 @@ void suite_semantic(void)
     test_init_binds_outer_scope();
     test_init_self_reference_without_outer();
     test_nested_scope_chain_lookup();
+    test_semantic_error_exports_partial_symbols();
 }
