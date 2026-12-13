@@ -126,6 +126,13 @@ class IntegrationSuite:
         self.check(all(item["stage"] == stage for item in errors["errors"]), f"{filename} 错误阶段错误")
         self.check(all(item["span"]["line"] >= 1 and item["span"]["column"] >= 1 for item in errors["errors"]), f"{filename} 错误位置无效")
         self.check(not (out / "program.asm").exists(), f"{filename} 错误后仍生成目标代码")
+        if stage == "semantic":
+            symbols = json.loads((out / "symbols.json").read_text(encoding="utf-8"))
+            self.check("symbols" in symbols and "scopes" in symbols, f"{filename} 语义错误时未输出符号表")
+        report = out / "report.html"
+        self.check(report.is_file(), f"{filename} 缺少编译错误展示页")
+        html = report.read_text(encoding="utf-8")
+        self.check("编译失败" in html, f"{filename} 错误展示页未显示编译失败状态")
 
     def runtime_error(self, filename, kind, line):
         source = self.root / "tests/integration/cases" / filename
@@ -150,6 +157,11 @@ class IntegrationSuite:
         self.valid_program(examples / "03_while.mc", "03-while", {"n": 0, "sum": 15, "running": False})
         self.valid_program(cases / "loop.mc", "loop", {"i": 5, "sum": 10})
         self.valid_program(cases / "scope.mc", "scope", {"a": 11})
+        self.valid_program(
+            cases / "bool_equality.mc",
+            "bool-equality",
+            {"a": True, "b": False, "eq": False, "ne": True, "flipped": True, "x": 4, "rel": True},
+        )
 
         optimized = self.valid_program(cases / "optimization.mc", "optimization", {"a": 15, "condition": True, "preserved": 99})
         statistics = json.loads((optimized / "program.opt.json").read_text(encoding="utf-8"))

@@ -148,6 +148,9 @@ bool cfg_build(const TacProgram *tac, Cfg **out_cfg, DiagnosticList *diagnostics
     if (block_count > 0)
         edges_ok = cfg_add_edge(&cfg->blocks[cfg->entry_node],
                                 &cfg->blocks[0], CFG_EDGE_JUMP);
+    else
+        edges_ok = cfg_add_edge(&cfg->blocks[cfg->entry_node],
+                                &cfg->blocks[cfg->exit_node], CFG_EDGE_FALLTHROUGH);
     for (size_t b = 0; b < block_count && edges_ok; b++) {
         CfgBlock *block_ptr = &cfg->blocks[b];
         const TacInstruction *last =
@@ -250,47 +253,98 @@ bool *cfg_unreachable_nodes(const Cfg *cfg) {
     /* 反转：返回从 ENTRY 不可达的节点集合（虚拟节点恒为可达） */
     for (size_t i = 0; i < total; i++)
         visited[i] = !visited[i];
+    visited[cfg->entry_node] = false;
+    visited[cfg->exit_node] = false;
     return visited;
 }
 
-/* BFS 层序，用于回边判定和 SVG 布局。返回 total 大小的数组（不可达为大值）。 */
-static size_t *cfg_bfs_order(const Cfg *cfg) {
+/* 支配关系矩阵（total * total）：dom[u * total + v] 为真当且仅当 u 从 ENTRY 可达且 v 支配 u。 */
+static bool *cfg_compute_dominators(const Cfg *cfg) {
     size_t total = cfg->block_count + 2;
-    size_t *order = malloc(total * sizeof(size_t));
-    if (!order)
-        return NULL;
-    for (size_t i = 0; i < total; i++)
-        order[i] = SIZE_MAX;
-    size_t *queue = malloc(total * sizeof(size_t));
-    if (!queue) {
-        free(order);
+    bool *reachable = calloc(total, sizeof(bool));
+    size_t *stack = malloc(total * sizeof(size_t));
+    bool *dom = calloc(total * total, sizeof(bool));
+    if (!reachable || !stack || !dom) {
+        free(reachable);
+        free(stack);
+        free(dom);
         return NULL;
     }
-    size_t head = 0, tail = 0, seq = 0;
-    queue[tail++] = cfg->entry_node;
-    order[cfg->entry_node] = seq++;
-    while (head < tail) {
-        size_t node = queue[head++];
+
+    size_t sp = 0;
+    stack[sp++] = cfg->entry_node;
+    reachable[cfg->entry_node] = true;
+    while (sp > 0) {
+        size_t node = stack[--sp];
         const CfgBlock *block = &cfg->blocks[node];
         for (size_t i = 0; i < block->successor_count; i++) {
             size_t next = block->successors[i].node;
-            if (order[next] == SIZE_MAX) {
-                order[next] = seq++;
-                queue[tail++] = next;
+            if (!reachable[next]) {
+                reachable[next] = true;
+                stack[sp++] = next;
             }
         }
     }
-    free(queue);
-    return order;
+    free(stack);
+
+    dom[cfg->entry_node * total + cfg->entry_node] = true;
+    for (size_t u = 0; u < total; u++) {
+        if (u == cfg->entry_node || !reachable[u])
+            continue;
+        for (size_t v = 0; v < total; v++)
+            dom[u * total + v] = reachable[v];
+    }
+
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (size_t u = 0; u < total; u++) {
+            if (u == cfg->entry_node || !reachable[u])
+                continue;
+            const CfgBlock *block = &cfg->blocks[u];
+            for (size_t v = 0; v < total; v++) {
+                bool next_val;
+                if (v == u) {
+                    next_val = true;
+                } else if (!reachable[v]) {
+                    next_val = false;
+                } else {
+                    bool has_pred = false;
+                    next_val = true;
+                    for (size_t p = 0; p < block->predecessor_count; p++) {
+                        size_t pred = block->predecessors[p].node;
+                        if (!reachable[pred])
+                            continue;
+                        has_pred = true;
+                        if (!dom[pred * total + v]) {
+                            next_val = false;
+                            break;
+                        }
+                    }
+                    if (!has_pred)
+                        next_val = false;
+                }
+                if (dom[u * total + v] != next_val) {
+                    dom[u * total + v] = next_val;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    free(reachable);
+    return dom;
 }
 
 bool cfg_is_back_edge(const Cfg *cfg, size_t from_node, size_t to_node) {
-    size_t *order = cfg_bfs_order(cfg);
-    if (!order)
+    size_t total = cfg->block_count + 2;
+    if (from_node >= total || to_node >= total)
         return false;
-    bool back = order[to_node] != SIZE_MAX && order[from_node] != SIZE_MAX &&
-                order[to_node] <= order[from_node];
-    free(order);
+    bool *dom = cfg_compute_dominators(cfg);
+    if (!dom)
+        return false;
+    bool back = dom[from_node * total + to_node];
+    free(dom);
     return back;
 }
 
@@ -362,7 +416,7 @@ void cfg_print_svg(const Cfg *cfg, FILE *out) {
     }
 
     /* BFS 分层布局：列 = 距 ENTRY 的层数，行按列内顺序堆叠 */
-    size_t *order = cfg_bfs_order(cfg);
+    bool *dom = cfg_compute_dominators(cfg);
     size_t max_depth = 0;
     for (size_t i = 0; i < total; i++)
         depth[i] = SIZE_MAX;
@@ -431,7 +485,7 @@ void cfg_print_svg(const Cfg *cfg, FILE *out) {
         for (size_t k = 0; k < block->successor_count; k++) {
             size_t to = block->successors[k].node;
             CfgEdgeKind kind = block->successors[k].kind;
-            bool back = cfg_is_back_edge(cfg, i, to);
+            bool back = dom && dom[i * total + to];
             double x1 = box_x[i] + BOX_W;
             double y1 = box_y[i] + box_h[i] / 2.0;
             double x2 = box_x[to];
@@ -482,7 +536,7 @@ void cfg_print_svg(const Cfg *cfg, FILE *out) {
     fprintf(out, "</svg>\n");
     free(depth);
     free(column_y);
-    free(order);
+    free(dom);
     free(box_x);
     free(box_y);
     free(box_h);

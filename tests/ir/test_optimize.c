@@ -534,6 +534,38 @@ static void test_report_json(void) {
     CHECK(strstr(buffer, "\"dead_temporary_instructions_removed\": 2") != NULL);
 }
 
+/* 回归测试：bool ==/!= 常量折叠、死亡比较指令消除与 COPY->CONST 规范化 */
+static void test_bool_eq_dead_cmp_and_copy_const(void) {
+    IrTacBuilder builder;
+    ir_tac_init(&builder);
+    TacOperand v1 = ir_tac_var(&builder, MINIC_TYPE_INT);
+    TacOperand v2 = ir_tac_var(&builder, MINIC_TYPE_BOOL);
+    TacOperand v3 = ir_tac_var(&builder, MINIC_TYPE_BOOL);
+    TacOperand t_dead_cmp = ir_tac_temp(&builder, MINIC_TYPE_BOOL);
+    TacOperand t_eq = ir_tac_temp(&builder, MINIC_TYPE_BOOL);
+    /* v1 未初始化（未知值），t_dead_cmp = v1 < 10 不会陷阱且不活跃，应被删除 */
+    ir_emit_bin(&builder, t_dead_cmp, TAC_OP_LT, v1, tac_const_int(10));
+    ir_emit_const(&builder, v2, tac_const_bool(true));
+    ir_emit_bin(&builder, t_eq, TAC_OP_EQ, v2, tac_const_bool(false));
+    ir_emit_copy(&builder, v3, t_eq);
+
+    TacProgram *optimized = NULL;
+    OptimizationReport *report = NULL;
+    CHECK(ir_optimize_and_check(&builder.prog, &optimized, &report));
+    CHECK(!ir_tac_contains(optimized, "< 10"));
+    CHECK(report->dead_temporary_instructions_removed >= 1);
+    CHECK(optimized->instruction_count == 2);
+    /* 常量传播后 COPY 应规范化为 TAC_INSN_CONST */
+    CHECK(optimized->instructions[1].opcode == TAC_INSN_CONST);
+    CHECK(optimized->instructions[1].op1.kind == TAC_OPERAND_CONST_BOOL);
+    CHECK(optimized->instructions[1].op1.as.bool_value == false);
+    check_equivalence(&builder.prog, optimized);
+    tac_program_destroy(optimized);
+    free(optimized);
+    free(report);
+    ir_tac_destroy(&builder);
+}
+
 int main(void) {
     test_constant_folding();
     test_cross_block_propagation();
@@ -550,5 +582,6 @@ int main(void) {
     test_fixpoint();
     test_overflow_position_preserved();
     test_report_json();
+    test_bool_eq_dead_cmp_and_copy_const();
     return ir_test_summary() ? 1 : 0;
 }

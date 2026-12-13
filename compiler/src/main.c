@@ -151,6 +151,7 @@ static int run_compiler(RunMode mode, const char *input, const char *directory, 
     token_stream_init(&tokens);
     AstProgram *program = NULL;
     SemanticInfo *semantic = NULL;
+    SymbolTable *symbols = NULL;
     TacProgram *tac = NULL;
     TacProgram *optimized = NULL;
     Cfg *cfg = NULL;
@@ -183,17 +184,22 @@ static int run_compiler(RunMode mode, const char *input, const char *directory, 
         }
     }
 
-    if (exit_code == 0 && mode >= MODE_CHECK && !semantic_analyze(program, &semantic, &diagnostics)) {
-        exit_code = 1;
+    if (exit_code == 0 && mode >= MODE_CHECK) {
+        bool sem_ok = semantic_analyze_with_symbols(program, &semantic, &symbols, &diagnostics);
+        if (symbols) {
+            path_for(path, sizeof(path), directory, "symbols.json");
+            if (!output_write_symbols(symbols, path, compilation, error, sizeof(error))) {
+                fprintf(stderr, "[io] %s\n", error);
+                exit_code = 2;
+            }
+        }
+        if (exit_code == 0 && !sem_ok) {
+            exit_code = 1;
+        }
     }
     if (exit_code == 0 && mode >= MODE_CHECK) {
         path_for(path, sizeof(path), directory, "checked_ast.json");
         if (!output_write_ast(program, semantic, path, compilation, error, sizeof(error))) {
-            fprintf(stderr, "[io] %s\n", error);
-            exit_code = 2;
-        }
-        path_for(path, sizeof(path), directory, "symbols.json");
-        if (exit_code == 0 && !output_write_symbols(semantic->symbols, path, compilation, error, sizeof(error))) {
             fprintf(stderr, "[io] %s\n", error);
             exit_code = 2;
         }
@@ -269,12 +275,21 @@ static int run_compiler(RunMode mode, const char *input, const char *directory, 
         }
     }
 
-    if (target) target_program_destroy(target);
+    if (target) {
+        target_program_destroy(target);
+        free(target);
+    }
     free(report);
     if (optimized_cfg) cfg_destroy(optimized_cfg);
     if (cfg) cfg_destroy(cfg);
-    if (optimized) tac_program_destroy(optimized);
-    if (tac) tac_program_destroy(tac);
+    if (optimized) {
+        tac_program_destroy(optimized);
+        free(optimized);
+    }
+    if (tac) {
+        tac_program_destroy(tac);
+        free(tac);
+    }
     if (program) ast_free_program(program);
     token_stream_free(&tokens);
     compilation_destroy(compilation);

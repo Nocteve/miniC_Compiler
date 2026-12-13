@@ -243,6 +243,23 @@ static void lex_scan_number(Lexer *lx) {
         lex_advance(lx);
     }
 
+    if (isalpha((unsigned char)lex_cur(lx)) || lex_cur(lx) == '_') {
+        char lexeme_buf[64];
+        size_t n;
+        SourceSpan span;
+        while (isalnum((unsigned char)lex_cur(lx)) || lex_cur(lx) == '_') {
+            lex_advance(lx);
+        }
+        n = lx->pos - offset;
+        if (n >= sizeof(lexeme_buf)) n = sizeof(lexeme_buf) - 1;
+        memcpy(lexeme_buf, lx->source->text + offset, n);
+        lexeme_buf[n] = '\0';
+        span = lex_span_from(lx, line, col, offset);
+        lex_diag(lx, DIAG_LEXER, span,
+                 "非法单词 '%s'：数字常量后不能直接跟标识符字符", lexeme_buf);
+        return;
+    }
+
     if (overflow) {
         char lexeme_buf[64];
         size_t n = lx->pos - offset;

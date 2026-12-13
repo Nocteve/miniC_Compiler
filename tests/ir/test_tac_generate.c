@@ -360,6 +360,36 @@ static void test_validation_rejects_bad_program(void) {
     ir_tac_destroy(&builder);
 }
 
+static void test_bool_equality(void) {
+    /* bool == bool 与 bool != bool 必须通过 TAC 生成与合法性检查 */
+    AstNode *items[] = {
+        ir_decl("a", MINIC_TYPE_BOOL, ir_bool(true)),
+        ir_decl("b", MINIC_TYPE_BOOL, ir_bool(false)),
+        ir_decl("eq", MINIC_TYPE_BOOL,
+                ir_binary(AST_BIN_EQ, ir_var("a", MINIC_TYPE_BOOL),
+                          ir_var("b", MINIC_TYPE_BOOL))),
+        ir_decl("ne", MINIC_TYPE_BOOL,
+                ir_binary(AST_BIN_NE, ir_var("a", MINIC_TYPE_BOOL),
+                          ir_var("b", MINIC_TYPE_BOOL))),
+    };
+    TacProgram *tac = generate_ok(ir_program(ir_block(items, 4)));
+    if (!tac)
+        return;
+    char *text = ir_tac_text(tac);
+    CHECK_STR_EQ("v1 = true\nv2 = false\n"
+                 "t1 = v1 == v2\nv3 = t1\n"
+                 "t2 = v1 != v2\nv4 = t2\n", text);
+    free(text);
+    IrExecResult exec = ir_execute(tac, 1000);
+    bool found = false;
+    CHECK(exec.ok);
+    CHECK(ir_exec_var(&exec, tac, 3, &found) == 0 && found);
+    CHECK(ir_exec_var(&exec, tac, 4, &found) == 1 && found);
+    ir_exec_result_free(&exec);
+    tac_program_destroy(tac);
+    free(tac);
+}
+
 int main(void) {
     test_default_initialization();
     test_binary_and_copy();
@@ -375,5 +405,6 @@ int main(void) {
     test_unary();
     test_error_positions();
     test_validation_rejects_bad_program();
+    test_bool_equality();
     return ir_test_summary() ? 1 : 0;
 }

@@ -48,4 +48,11 @@ bool semantic_analyze(AstProgram *program,
                       SemanticInfo **out_semantic,
                       DiagnosticList *diagnostics);
 
+/* 与 semantic_analyze 相同，但当存在语义错误（非 OOM）时也会通过
+ * out_symbols 返回已收集的符号表，便于输出 symbols.json 与错误明细。 */
+bool semantic_analyze_with_symbols(AstProgram *program,
+                                   SemanticInfo **out_semantic,
+                                   SymbolTable **out_symbols,
+                                   DiagnosticList *diagnostics);
+
 #endif /* MINIC_SEMANTIC_H */

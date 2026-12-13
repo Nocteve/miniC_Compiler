@@ -25,7 +25,7 @@ add_library(minic_core
 target_include_directories(minic_core PUBLIC compiler/include)
 
 if(MSVC)
-    target_compile_options(minic_core PRIVATE /W4 /permissive-)
+    target_compile_options(minic_core PRIVATE /W4 /permissive- /utf-8)
 else()
     target_compile_options(minic_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()

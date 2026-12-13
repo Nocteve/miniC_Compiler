@@ -374,9 +374,13 @@ IrExecResult ir_execute(const TacProgram *program, int64_t max_steps) {
             break;
         case TAC_INSN_BINARY:
             slot_ok = value_slot(program, &insn->op1, &slot);
-            lhs = slot_ok ? values[slot] : insn->op1.as.int_value;
+            lhs = slot_ok ? values[slot]
+                          : (insn->op1.kind == TAC_OPERAND_CONST_BOOL
+                                 ? (int32_t)insn->op1.as.bool_value : insn->op1.as.int_value);
             slot_ok = value_slot(program, &insn->op2, &slot);
-            rhs = slot_ok ? values[slot] : insn->op2.as.int_value;
+            rhs = slot_ok ? values[slot]
+                          : (insn->op2.kind == TAC_OPERAND_CONST_BOOL
+                                 ? (int32_t)insn->op2.as.bool_value : insn->op2.as.int_value);
             switch (insn->operator) {
             case TAC_OP_ADD: wide = (int64_t)lhs + rhs; goto check_range;
             case TAC_OP_SUB: wide = (int64_t)lhs - rhs; goto check_range;
@@ -419,7 +423,9 @@ IrExecResult ir_execute(const TacProgram *program, int64_t max_steps) {
             break;
         case TAC_INSN_UNARY:
             slot_ok = value_slot(program, &insn->op1, &slot);
-            lhs = slot_ok ? values[slot] : insn->op1.as.int_value;
+            lhs = slot_ok ? values[slot]
+                          : (insn->op1.kind == TAC_OPERAND_CONST_BOOL
+                                 ? (int32_t)insn->op1.as.bool_value : insn->op1.as.int_value);
             if (insn->operator == TAC_UNOP_NEG) {
                 if (lhs == INT32_MIN) {
                     result.ok = false;

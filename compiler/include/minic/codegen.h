@@ -105,7 +105,7 @@ typedef struct {
 /* 变量映射表条目：内部名、源名称、类型、作用域、是否 main 最外层。 */
 typedef struct {
     char ir_name[TARGET_TEXT_LEN];
-    char source_name[TARGET_TEXT_LEN]; /* 临时变量为空字符串 */
+    char *source_name;                 /* 动态拥有，不限制长度；临时变量为空字符串 */
     char type_name[8];                 /* "int" 或 "bool" */
     int scope_id;
     bool main_outer;
@@ -122,7 +122,7 @@ typedef struct {
 
 typedef struct {
     char target_name[32];
-    char source_file[TARGET_PATH_LEN]; /* 可能为空字符串 */
+    char *source_file; /* 动态拥有，可能为 NULL 或空字符串 */
 
     char **variable_decls; /* 需要 .int 声明的存储单元（仅源变量，声明顺序） */
     size_t variable_decl_count;

@@ -108,7 +108,7 @@ bool tac_instruction_may_trap(const TacInstruction *insn) {
         return insn->operator == TAC_UNOP_NEG;
     if (insn->opcode != TAC_INSN_BINARY)
         return false;
-    return true; /* 算术可能溢出，除法可能除零或溢出 */
+    return insn->operator <= TAC_OP_DIV; /* 仅算术运算可能溢出或除零，比较运算不会陷阱 */
 }
 
 /* ---------------- 程序 ---------------- */
@@ -140,14 +140,18 @@ bool tac_program_clone(const TacProgram *src, TacProgram *out) {
         tac_program_destroy(out);
         return false;
     }
-    memcpy(out->instructions, src->instructions,
-           sizeof(TacInstruction) * src->instruction_count);
-    memcpy(out->variables, src->variables, sizeof(TacVariable) * src->variable_count);
-    memcpy(out->temporary_types, src->temporary_types,
-           sizeof(MinicType) * src->temporary_count);
-    memcpy(out->labels, src->labels, sizeof(TacLabel) * src->label_count);
+    if (src->instruction_count > 0)
+        memcpy(out->instructions, src->instructions,
+               sizeof(TacInstruction) * src->instruction_count);
+    if (src->variable_count > 0)
+        memcpy(out->variables, src->variables, sizeof(TacVariable) * src->variable_count);
+    if (src->temporary_count > 0)
+        memcpy(out->temporary_types, src->temporary_types,
+               sizeof(MinicType) * src->temporary_count);
+    if (src->label_count > 0)
+        memcpy(out->labels, src->labels, sizeof(TacLabel) * src->label_count);
     out->instruction_count = src->instruction_count;
-    out->instruction_capacity = src->instruction_count;
+    out->instruction_capacity = src->instruction_count ? src->instruction_count : 1;
     out->variable_count = src->variable_count;
     out->temporary_count = src->temporary_count;
     out->label_count = src->label_count;
@@ -259,14 +263,14 @@ static TacOperand gen_new_label(TacGenerator *gen, SourceSpan span) {
 
 /* 节点绑定的符号（语义阶段标注 node_symbols）。 */
 static SymbolId gen_node_symbol(const TacGenerator *gen, const AstNode *node) {
-    if (!gen->semantic || node->id == 0 || node->id > gen->semantic->node_count)
+    if (!gen->semantic || node->id == 0 || node->id >= gen->semantic->node_count)
         return 0;
     return gen->semantic->node_symbols[node->id];
 }
 
 /* 表达式的推导类型（语义阶段标注 node_types）。 */
 static MinicType gen_node_type(const TacGenerator *gen, const AstNode *node) {
-    if (!gen->semantic || node->id == 0 || node->id > gen->semantic->node_count)
+    if (!gen->semantic || node->id == 0 || node->id >= gen->semantic->node_count)
         return MINIC_TYPE_INVALID;
     return gen->semantic->node_types[node->id];
 }
@@ -572,6 +576,12 @@ bool tac_validate(const TacProgram *program, DiagnosticList *diagnostics) {
     bool ok = true;
     bool *label_defined = calloc(program->label_count ? program->label_count : 1,
                                  sizeof(bool));
+    if (!label_defined) {
+        if (diagnostics)
+            diag_report(diagnostics, DIAG_IR, tac_zero_span(),
+                        "内部错误：TAC 合法性检查内存分配失败");
+        return false;
+    }
 
     for (size_t i = 0; i < program->instruction_count; i++) {
         const TacInstruction *insn = &program->instructions[i];
@@ -616,7 +626,7 @@ bool tac_validate(const TacProgram *program, DiagnosticList *diagnostics) {
                     ok = validate_fail(diagnostics, insn, "IR 错误：算术运算必须是 int");
                     continue;
                 }
-            } else if (insn->operator <= TAC_OP_NE) {
+            } else if (insn->operator <= TAC_OP_GE) {
                 if (t1 != MINIC_TYPE_INT || t2 != MINIC_TYPE_INT ||
                     t3 != MINIC_TYPE_BOOL) {
                     ok = validate_fail(diagnostics, insn,

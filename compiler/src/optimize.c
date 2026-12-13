@@ -327,6 +327,8 @@ static void cp_run(TacProgram *tac,
 
         /* 顺序应用块内转移 */
         CpCell *st = malloc(n * sizeof(CpCell));
+        if (!st)
+            break;
         memcpy(st, in_row, n * sizeof(CpCell));
         for (size_t k = 0; k < block->instruction_count; k++) {
             const TacInstruction *insn =
@@ -357,6 +359,8 @@ static void cp_run(TacProgram *tac,
     for (size_t b = 0; b < block_count; b++) {
         const CfgBlock *block = &cfg->blocks[b];
         CpCell *st = malloc(n * sizeof(CpCell));
+        if (!st)
+            break;
         memcpy(st, &ctx.in_state[b * n], n * sizeof(CpCell));
         for (size_t k = 0; k < block->instruction_count; k++) {
             TacInstruction *insn =
@@ -367,8 +371,14 @@ static void cp_run(TacProgram *tac,
                 cp_replace_operand(&ctx, &insn->op2, st);
                 break;
             case TAC_INSN_UNARY:
+                cp_replace_operand(&ctx, &insn->op1, st);
+                break;
             case TAC_INSN_COPY:
                 cp_replace_operand(&ctx, &insn->op1, st);
+                if (insn->op1.kind == TAC_OPERAND_CONST_INT ||
+                    insn->op1.kind == TAC_OPERAND_CONST_BOOL) {
+                    insn->opcode = TAC_INSN_CONST;
+                }
                 break;
             case TAC_INSN_CJMP:
                 cp_replace_operand(&ctx, &insn->op1, st);
@@ -465,7 +475,8 @@ static void simplify_branches(TacProgram *tac, OptimizationReport *report) {
 static bool compact_instructions(TacProgram *tac,
                                  const bool *keep,
                                  size_t keep_count) {
-    TacInstruction *shrunk = malloc(keep_count * sizeof(TacInstruction));
+    size_t alloc_count = keep_count ? keep_count : 1;
+    TacInstruction *shrunk = malloc(alloc_count * sizeof(TacInstruction));
     if (!shrunk)
         return false;
     size_t out = 0;
@@ -476,7 +487,7 @@ static bool compact_instructions(TacProgram *tac,
     free(tac->instructions);
     tac->instructions = shrunk;
     tac->instruction_count = keep_count;
-    tac->instruction_capacity = keep_count;
+    tac->instruction_capacity = alloc_count;
     return true;
 }
 
@@ -486,27 +497,30 @@ static bool eliminate_unreachable(TacProgram *tac, OptimizationReport *report) {
     Cfg *cfg = NULL;
     if (!cfg_build(tac, &cfg, NULL))
         return false;
-    bool *reachable = cfg_unreachable_nodes(cfg); /* true = 不可达数组取反 */
-    if (!reachable) {
+    bool *unreachable = cfg_unreachable_nodes(cfg);
+    if (!unreachable) {
         cfg_destroy(cfg);
         return false;
     }
     size_t block_count = cfg->block_count;
-    cfg_destroy(cfg);
 
-    bool *keep = malloc(tac->instruction_count * sizeof(bool));
-    bool *unreachable_block = malloc(block_count * sizeof(bool));
+    bool *keep = malloc((tac->instruction_count ? tac->instruction_count : 1) * sizeof(bool));
+    bool *label_used = calloc(tac->label_count ? tac->label_count : 1, sizeof(bool));
+    if (!keep || !label_used) {
+        free(keep);
+        free(label_used);
+        free(unreachable);
+        cfg_destroy(cfg);
+        return false;
+    }
+
     bool any_unreachable = false;
     for (size_t b = 0; b < block_count; b++) {
-        /* cfg_unreachable_nodes 返回 true = 不可达 */
-        unreachable_block[b] = reachable[b];
-        if (unreachable_block[b])
+        if (unreachable[b])
             any_unreachable = true;
     }
-    free(reachable);
 
     /* 未被任何跳转引用的 Label 也可以移除（规格：重新检查标号引用） */
-    bool *label_used = calloc(tac->label_count ? tac->label_count : 1, sizeof(bool));
     for (size_t i = 0; i < tac->instruction_count; i++) {
         const TacInstruction *insn = &tac->instructions[i];
         if (insn->opcode == TAC_INSN_JMP)
@@ -517,24 +531,20 @@ static bool eliminate_unreachable(TacProgram *tac, OptimizationReport *report) {
         }
     }
 
-    /* 把基本块信息按指令还原：不可达块内的指令删除 */
+    /* 不可达块内的指令删除 */
     bool changed = false;
     size_t keep_count = 0;
     for (size_t i = 0; i < tac->instruction_count; i++) {
         keep[i] = true;
     }
     if (any_unreachable) {
-        /* 需要重新知道每条指令属于哪个块 */
-        Cfg *cfg2 = NULL;
-        cfg_build(tac, &cfg2, NULL);
-        for (size_t b = 0; b < cfg2->block_count; b++) {
-            if (!unreachable_block[b])
+        for (size_t b = 0; b < block_count; b++) {
+            if (!unreachable[b])
                 continue;
             report->unreachable_blocks_removed++;
-            for (size_t k = 0; k < cfg2->blocks[b].instruction_count; k++)
-                keep[cfg2->blocks[b].instruction_indices[k]] = false;
+            for (size_t k = 0; k < cfg->blocks[b].instruction_count; k++)
+                keep[cfg->blocks[b].instruction_indices[k]] = false;
         }
-        cfg_destroy(cfg2);
         changed = true;
     }
     for (size_t i = 0; i < tac->instruction_count; i++) {
@@ -552,8 +562,9 @@ static bool eliminate_unreachable(TacProgram *tac, OptimizationReport *report) {
     if (changed)
         ok = compact_instructions(tac, keep, keep_count);
     free(keep);
-    free(unreachable_block);
+    free(unreachable);
     free(label_used);
+    cfg_destroy(cfg);
     return ok;
 }
 
@@ -636,8 +647,17 @@ static bool eliminate_dead_temporaries(TacProgram *tac,
                 out_row[i] |= in_row[i];
         }
         /* in[B] = 逆序转移 out[B] */
-        uint8_t *live = malloc(cells * sizeof(uint8_t));
-        memcpy(live, out_row, n * sizeof(uint8_t));
+        uint8_t *live = calloc(cells, sizeof(uint8_t));
+        if (!live) {
+            free(in_live);
+            free(out_live);
+            free(in_queue);
+            free(queue);
+            cfg_destroy(cfg);
+            return false;
+        }
+        if (n > 0)
+            memcpy(live, out_row, n * sizeof(uint8_t));
         for (size_t k = block->instruction_count; k-- > 0;) {
             const TacInstruction *insn =
                 &tac->instructions[block->instruction_indices[k]];
@@ -672,13 +692,31 @@ static bool eliminate_dead_temporaries(TacProgram *tac,
     }
 
     /* 删除死亡临时变量：逆序扫描，条件为规格 11.2 的全部四条 */
-    bool *keep = malloc(tac->instruction_count * sizeof(bool));
+    bool *keep = malloc((tac->instruction_count ? tac->instruction_count : 1) * sizeof(bool));
+    if (!keep) {
+        free(in_live);
+        free(out_live);
+        free(in_queue);
+        free(queue);
+        cfg_destroy(cfg);
+        return false;
+    }
     bool changed = false;
     size_t keep_count = 0;
     for (size_t b = 0; b < block_count; b++) {
         const CfgBlock *block = &cfg->blocks[b];
-        uint8_t *live = malloc(cells * sizeof(uint8_t));
-        memcpy(live, &out_live[b * n], n * sizeof(uint8_t));
+        uint8_t *live = calloc(cells, sizeof(uint8_t));
+        if (!live) {
+            free(keep);
+            free(in_live);
+            free(out_live);
+            free(in_queue);
+            free(queue);
+            cfg_destroy(cfg);
+            return false;
+        }
+        if (n > 0)
+            memcpy(live, &out_live[b * n], n * sizeof(uint8_t));
         for (size_t k = block->instruction_count; k-- > 0;) {
             size_t idx = block->instruction_indices[k];
             const TacInstruction *insn = &tac->instructions[idx];

@@ -95,7 +95,7 @@ void target_program_init(TargetProgram *program)
         return;
     memset(program, 0, sizeof(*program));
     snprintf(program->target_name, sizeof(program->target_name), "%s", TARGET_NAME);
-    program->source_file[0] = '\0';
+    program->source_file = NULL;
 }
 
 void target_program_destroy(TargetProgram *program)
@@ -103,10 +103,13 @@ void target_program_destroy(TargetProgram *program)
     size_t i;
     if (program == NULL)
         return;
+    free(program->source_file);
     for (i = 0; i < program->variable_decl_count; i++)
         free(program->variable_decls[i]);
     free(program->variable_decls);
     free(program->instructions);
+    for (i = 0; i < program->variable_count; i++)
+        free(program->variables[i].source_name);
     free(program->variables);
     free(program->temp_regs);
     target_program_init(program);
@@ -167,11 +170,12 @@ static bool append_variable_info(TargetProgram *program, const char *ir_name,
         program->variables = grown;
         program->variable_capacity = capacity;
     }
-    slot = &program->variables[program->variable_count++];
+    slot = &program->variables[program->variable_count];
     memset(slot, 0, sizeof(*slot));
     snprintf(slot->ir_name, sizeof(slot->ir_name), "%s", ir_name);
-    if (source_name != NULL)
-        snprintf(slot->source_name, sizeof(slot->source_name), "%s", source_name);
+    slot->source_name = dup_string(source_name != NULL ? source_name : "");
+    if (slot->source_name == NULL)
+        return false;
     snprintf(slot->type_name, sizeof(slot->type_name), "%s", minic_type_text(type));
     slot->scope_id = scope_id;
     slot->main_outer = main_outer;
@@ -180,6 +184,7 @@ static bool append_variable_info(TargetProgram *program, const char *ir_name,
         slot->declaration_span = *decl_span;
         slot->has_declaration_span = true;
     }
+    program->variable_count++;
     return true;
 }
 
@@ -662,8 +667,14 @@ static bool generate_reg(const TacProgram *tac, const SemanticInfo *semantic,
     for (i = 0; i < tac->instruction_count; i++) {
         const SourceSpan *span = &tac->instructions[i].span;
         if (span->file != NULL && span->file[0] != '\0') {
-            snprintf(program->source_file, sizeof(program->source_file), "%s",
-                     span->file);
+            program->source_file = dup_string(span->file);
+            if (program->source_file == NULL) {
+                report_diag(diagnostics, DIAG_INTERNAL, NULL,
+                            "out of memory in code generation");
+                target_program_destroy(program);
+                free(program);
+                return false;
+            }
             break;
         }
     }
@@ -957,17 +968,28 @@ bool target_write_map(const TargetProgram *program, const char *path)
 
 bool target_write_files(const TargetProgram *program, const char *base_path)
 {
-    char asm_path[512];
-    char map_path[512];
+    size_t base_len;
+    char *asm_path;
+    char *map_path;
+    bool ok;
     if (program == NULL || base_path == NULL)
         return false;
-    snprintf(asm_path, sizeof(asm_path), "%s.asm", base_path);
-    snprintf(map_path, sizeof(map_path), "%s.map.json", base_path);
-    if (!target_write_asm(program, asm_path))
-        return false;
-    if (!target_write_map(program, map_path)) {
-        remove(asm_path);
+    base_len = strlen(base_path);
+    asm_path = (char *)malloc(base_len + 5);
+    map_path = (char *)malloc(base_len + 10);
+    if (asm_path == NULL || map_path == NULL) {
+        free(asm_path);
+        free(map_path);
         return false;
     }
-    return true;
+    snprintf(asm_path, base_len + 5, "%s.asm", base_path);
+    snprintf(map_path, base_len + 10, "%s.map.json", base_path);
+    ok = target_write_asm(program, asm_path);
+    if (ok && !target_write_map(program, map_path)) {
+        remove(asm_path);
+        ok = false;
+    }
+    free(asm_path);
+    free(map_path);
+    return ok;
 }

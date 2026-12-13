@@ -96,7 +96,7 @@ static bool ast_write_node(JsonBuffer *json, const AstNode *node, const Semantic
               json_uint_value(json, node->id) && json_key(json, "span") &&
               json_span_value(json, &node->span);
 
-    if (ok && semantic && node->id <= semantic->node_count) {
+    if (ok && semantic && node->id < semantic->node_count) {
         MinicType type = semantic->node_types[node->id];
         SymbolId symbol = semantic->node_symbols[node->id];
         ScopeId scope = semantic->node_scopes[node->id];

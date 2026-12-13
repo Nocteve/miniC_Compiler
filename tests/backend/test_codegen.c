@@ -464,12 +464,48 @@ static void test_bool_constant_and_backend_metadata(void)
     free(target);
 }
 
+static void test_long_identifier_not_truncated(void)
+{
+    const char *long_name =
+        "very_long_identifier_name_that_exceeds_sixty_four_bytes_without_truncation_01";
+    TacVariable variables[] = {
+        make_var(1, long_name, MINIC_TYPE_INT, 1, true, 2),
+    };
+    TacInstruction instructions[1];
+    TacProgram tac;
+    TargetProgram *target = NULL;
+    DiagnosticList diagnostics;
+
+    memset(&diagnostics, 0, sizeof(diagnostics));
+    instructions[0] = make_instr(1, TAC_INSN_CONST, 2);
+    instructions[0].span.file = "long_id.mc";
+    instructions[0].result = var_op(1);
+    instructions[0].op1 = const_int(42);
+    variables[0].declaration_span.file = "long_id.mc";
+
+    memset(&tac, 0, sizeof(tac));
+    tac.instructions = instructions;
+    tac.instruction_count = 1;
+    tac.variables = variables;
+    tac.variable_count = 1;
+
+    CHECK(codegen_generate_reg(&tac, NULL, &target, &diagnostics));
+    CHECK(target != NULL);
+    if (target != NULL) {
+        CHECK(target->variable_count == 1);
+        CHECK(strcmp(target->variables[0].source_name, long_name) == 0);
+        target_program_destroy(target);
+        free(target);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *work_dir = argc > 1 ? argv[1] : ".";
     test_program1(work_dir);
     test_program2(work_dir);
     test_bool_constant_and_backend_metadata();
+    test_long_identifier_not_truncated();
     printf("codegen unit tests: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }
