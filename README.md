@@ -114,6 +114,7 @@ cmake --build build -j4
 - `--stdin FILE`、`--stdout FILE`：分别连接程序的标准输入和标准输出；
 - `--all-variables`：输出非 `main` 最外层作用域变量；
 - `--output FILE`：保存结果 JSON；
+- `--out-dir DIR`：组织化输出目录——自动建目录并捕获程序 stdout，按内容命名（合法汇编 `<base>.asm` 并附带自动装配的 `<base>.mce`，合法 MCE `<base>.mce`，其余 `<base>.out`），结果 JSON 默认写 `<DIR>/<base>.result.json` 而不是终端；`base` 取 `--stdin FILE` 的文件 stem（否则取程序路径 stem），显式 `--stdout`/`--output` 优先；
 - `--trace FILE`：保存 JSONL 执行轨迹。
 
 ## MCE 与交互式虚拟机
@@ -141,18 +142,19 @@ help
 exit
 ```
 
-在交互模式中运行 MiniC 版编译器、装配并执行生成的程序：
+在交互模式中运行 MiniC 版编译器，`--out-dir` 一步生成汇编、MCE 与结果 JSON：
 
 ```text
 ./build/bin/minivm.exe assemble build/bootstrap/stage1/program.asm build/bootstrap/compiler.mce
 ./build/bin/minivm.exe
-minivm> ./build/bootstrap/compiler.mce --stdin examples/01_basic.mc --stdout build/bootstrap/01_basic.asm
-minivm> assemble build/bootstrap/01_basic.asm build/bootstrap/01_basic.mce
-minivm> ./build/bootstrap/01_basic.mce
+minivm> ./build/bootstrap/compiler.mce --stdin examples/01_basic.mc --out-dir build/bootstrap/01_basic
+minivm> ./build/bootstrap/01_basic/01_basic.mce
 minivm> exit
 ```
 
-内存容量和最大步数在启动时指定，未指定则使用上述默认值。交互命令中的 `--stdout` 保存程序输出，`--output` 保存虚拟机结果 JSON。
+第一条命令在 `build/bootstrap/01_basic/` 下生成 `01_basic.asm`（编译器输出的文本汇编）、自动装配的 `01_basic.mce` 和 `01_basic.result.json`；第二条直接执行生成的 MCE。
+
+内存容量和最大步数在启动时指定，未指定则使用上述默认值。交互命令中的 `--stdout` 保存程序输出，`--output` 保存虚拟机结果 JSON，`--out-dir DIR` 按内容命名组织化输出三者。
 
 ## 字节 I/O 与地址内存
 
@@ -202,7 +204,7 @@ ctest --test-dir build --output-on-failure
 cargo test --manifest-path vm/Cargo.toml
 ```
 
-MiniC 版编译器的阶段产物与示例验证（共 23 项检查，包含 `stage2 == stage3`），以及 MCE 与交互式虚拟机验证（共 31 项检查）：
+MiniC 版编译器的阶段产物与示例验证（共 23 项检查，包含 `stage2 == stage3`），以及 MCE 与交互式虚拟机验证（共 58 项检查）：
 
 ```bash
 cmake --build build --target check_bootstrap
@@ -216,10 +218,10 @@ MSVC 等多配置生成器需要增加 `--config Debug`。在其他平台直接�
 - 前端 44 个测试、415 项检查；
 - 公共基础设施和语义分析 2433 项检查；
 - TAC、CFG、优化 340 项检查；
-- Rust 虚拟机 107 个测试（库 94 个、CLI 13 个）；
+- Rust 虚拟机 116 个测试（库 101 个、CLI 15 个）；
 - 后端 21 个测试，其中 C 代码生成包含 134 项断言；
 - 端到端集成 662 项检查：三个正式示例、优化等价性、错误阶段、运行时源位置、结果文件、HTML/SVG 和重复编译确定性；
-- MinGW 与 MSVC 的根 CTest 均为 7/7；`check_bootstrap` 执行 MiniC 版编译器 23 项检查，`check_mce` 执行 MCE 与交互式虚拟机 31 项检查。
+- MinGW 与 MSVC 的根 CTest 均为 7/7；`check_bootstrap` 执行 MiniC 版编译器 23 项检查，`check_mce` 执行 MCE 与交互式虚拟机 58 项检查。
 
 ## 正式示例结果
 

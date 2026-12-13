@@ -7,9 +7,16 @@
 //! - `help` / `exit`（或 `quit`）。
 //!
 //! run/./ 接受的选项：`--stdin FILE`/`--stdout FILE`（程序标准 I/O 连接文件）、
-//! `--output FILE`（VM 结果 JSON，与 `--stdout` 严格区分）、`--map FILE`、
-//! `--trace FILE`、`--all-variables`。资源参数（`--memory-words`/`--max-steps`）
-//! 只在启动时接受，进入 Shell 后固定。
+//! `--output FILE`（VM 结果 JSON，与 `--stdout` 严格区分）、`--out-dir DIR`
+//! （组织化输出目录）、`--map FILE`、`--trace FILE`、`--all-variables`。
+//! 资源参数（`--memory-words`/`--max-steps`）只在启动时接受，进入 Shell 后固定。
+//!
+//! `--out-dir DIR` 自动建目录并按内容识别程序 stdout：
+//! 合法文本汇编写 `<base>.asm` 并额外装配出 `<base>.mce`；合法 MCE 写
+//! `<base>.mce`；其余写 `<base>.out`。结果 JSON 默认写
+//! `<DIR>/<base>.result.json`，不再输出到终端。`base` 取 `--stdin FILE` 的
+//! 文件 stem，未给 `--stdin` 时取程序路径 stem。显式 `--stdout`/`--output`
+//! 优先于 out-dir 默认值，可共存。
 //!
 //! 命令失败打印错误并回到提示符，不退出 Shell。Shell 自身的命令输入与程序
 //! 输入共用终端时会因行缓冲预取产生冲突，需要控制台输入的程序应使用
@@ -81,6 +88,8 @@ pub struct RunRequest {
     pub stdin: Option<String>,
     /// 程序 stdout 目标文件（None 表示写终端）。
     pub stdout: Option<String>,
+    /// 组织化输出目录：捕获程序 stdout 并按内容命名，结果 JSON 默认写入其中。
+    pub out_dir: Option<String>,
     pub all_variables: bool,
 }
 
@@ -142,12 +151,16 @@ impl Runner {
             None if self.inherit_stdio => Box::new(StdinByteInput::new()),
             None => Box::new(std::io::Cursor::new(Vec::new())),
         };
-        let mut program_output: Box<dyn ByteOutput> = match &request.stdout {
+        // out-dir 且未显式 --stdout 时捕获程序 stdout，执行后按内容分类写出。
+        let capture_output = request.out_dir.is_some() && request.stdout.is_none();
+        let mut captured: Vec<u8> = Vec::new();
+        let mut program_output: Box<dyn ByteOutput + '_> = match &request.stdout {
             Some(path) => {
                 Box::new(BufWriter::new(File::create(path).map_err(|error| {
                     format!("cannot open program stdout '{path}': {error}")
                 })?))
             }
+            None if capture_output => Box::new(captured.by_ref()),
             None => Box::new(StdoutByteOutput::new()),
         };
 
@@ -161,18 +174,33 @@ impl Runner {
             program_input.as_mut(),
             program_output.as_mut(),
         );
+        drop(program_output); // 释放对 captured 的借用，便于随后按内容写出
 
         if let Some(trace_path) = request.trace.as_deref() {
             std::fs::write(trace_path, trace_jsonl(&outcome.trace))
                 .map_err(|error| format!("cannot write '{trace_path}': {error}"))?;
         }
 
+        if let Some(out_dir) = request.out_dir.as_deref() {
+            std::fs::create_dir_all(out_dir)
+                .map_err(|error| format!("cannot create out-dir '{out_dir}': {error}"))?;
+            if capture_output {
+                write_organized_output(out_dir, &out_base(request), &captured)
+                    .map_err(|error| format!("cannot write into out-dir '{out_dir}': {error}"))?;
+            }
+        }
+
         let result = build_result_json(&outcome, map.as_ref(), request.all_variables);
         let text = serde_json::to_string_pretty(&result).expect("result JSON");
-        match request.output.as_deref() {
+        match result_json_path(request) {
             Some(path) => {
-                std::fs::write(path, text)
-                    .map_err(|error| format!("cannot write '{path}': {error}"))?;
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| {
+                        format!("cannot create '{}': {error}", parent.display())
+                    })?;
+                }
+                std::fs::write(&path, text)
+                    .map_err(|error| format!("cannot write '{}': {error}", path.display()))?;
             }
             None => {
                 writeln!(host, "{text}").map_err(|error| error.to_string())?;
@@ -208,6 +236,97 @@ pub fn assemble_file(input: &str, output: &str) -> Result<Assembly, ProgramLoadE
     Ok(assembly)
 }
 
+/// 组织化输出的文件 base：取 `--stdin FILE` 的文件 stem，未给 `--stdin` 时
+/// 回退取运行程序路径的 stem，两者都取不到时用 `program`。
+pub fn out_base(request: &RunRequest) -> String {
+    let stem = |path: &str| {
+        std::path::Path::new(path)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.is_empty())
+    };
+    request
+        .stdin
+        .as_deref()
+        .and_then(stem)
+        .or_else(|| stem(&request.path))
+        .unwrap_or_else(|| "program".to_string())
+}
+
+/// 程序 stdout 字节的内容类别（决定 out-dir 中的命名）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputKind {
+    /// 合法 cminus-reg-v1 文本汇编。
+    Assembly,
+    /// 合法 MCE 字节序列。
+    Mce,
+    /// 其他输出（含解析失败的文本，按普通输出处理）。
+    Raw,
+}
+
+/// 识别程序 stdout 内容：UTF-8 且文本汇编解析成功为 `Assembly`，
+/// MCE 解码成功为 `Mce`，其余为 `Raw`。
+pub fn classify_output(bytes: &[u8]) -> OutputKind {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if parse_assembly(text).is_ok() {
+            return OutputKind::Assembly;
+        }
+    }
+    if decode_mce(bytes).is_ok() {
+        return OutputKind::Mce;
+    }
+    OutputKind::Raw
+}
+
+/// 按内容识别把程序 stdout 写入 out-dir：文本汇编写 `<base>.asm` 并额外
+/// 装配 `<base>.mce`；MCE 写 `<base>.mce`；其余写 `<base>.out`。
+/// 返回实际写出的文件路径（`base` 不得含路径分隔符）。
+pub fn write_organized_output(
+    out_dir: &str,
+    base: &str,
+    bytes: &[u8],
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let dir = std::path::Path::new(out_dir);
+    let target = |extension: &str| dir.join(format!("{base}.{extension}"));
+    let write = |path: std::path::PathBuf, contents: &[u8]| -> Result<(), String> {
+        std::fs::write(&path, contents)
+            .map_err(|error| format!("cannot write '{}': {error}", path.display()))
+    };
+    match classify_output(bytes) {
+        OutputKind::Assembly => {
+            let text = std::str::from_utf8(bytes).expect("assembly output is UTF-8");
+            let asm_path = target("asm");
+            write(asm_path.clone(), bytes)?;
+            let assembled = parse_assembly(text).expect("assembly output parses");
+            let mce_path = target("mce");
+            write(mce_path.clone(), &encode_mce(&assembled))?;
+            Ok(vec![asm_path, mce_path])
+        }
+        OutputKind::Mce => {
+            let mce_path = target("mce");
+            write(mce_path.clone(), bytes)?;
+            Ok(vec![mce_path])
+        }
+        OutputKind::Raw => {
+            let out_path = target("out");
+            write(out_path.clone(), bytes)?;
+            Ok(vec![out_path])
+        }
+    }
+}
+
+/// 结果 JSON 的目标路径：显式 `--output` 优先，其次 out-dir 默认的
+/// `<DIR>/<base>.result.json`；两者都未给时返回 None（写宿主输出）。
+pub fn result_json_path(request: &RunRequest) -> Option<std::path::PathBuf> {
+    if let Some(path) = request.output.as_deref() {
+        return Some(std::path::PathBuf::from(path));
+    }
+    request
+        .out_dir
+        .as_deref()
+        .map(|dir| std::path::Path::new(dir).join(format!("{}.result.json", out_base(request))))
+}
+
 /// run/./ 命令的选项解析；资源参数在 Shell 内被拒绝。
 fn parse_run_options<'a, I>(tokens: I) -> Result<RunRequest, String>
 where
@@ -226,6 +345,7 @@ where
             "--stdin" => request.stdin = Some(take_value("--stdin")?),
             "--stdout" => request.stdout = Some(take_value("--stdout")?),
             "--output" => request.output = Some(take_value("--output")?),
+            "--out-dir" => request.out_dir = Some(take_value("--out-dir")?),
             "--map" => request.map = Some(take_value("--map")?),
             "--trace" => request.trace = Some(take_value("--trace")?),
             "--all-variables" => request.all_variables = true,
@@ -256,7 +376,16 @@ OPTIONS (for run and ./):
                       and program input cannot safely share the console)
     --stdout FILE     write program output bytes to FILE instead of the
                       terminal (keeps raw writeb bytes separate)
-    --output FILE     write the VM result JSON to FILE (default: shown here)
+    --output FILE     write the VM result JSON to FILE (default: shown here,
+                      or <DIR>/<base>.result.json with --out-dir)
+    --out-dir DIR     organize program output under DIR: program stdout is
+                      captured and named by content (assembly -> <base>.asm
+                      plus an assembled <base>.mce, MCE -> <base>.mce,
+                      anything else -> <base>.out); the result JSON goes to
+                      <DIR>/<base>.result.json instead of the terminal.
+                      <base> is the --stdin FILE stem, else the program
+                      path stem. Explicit --stdout/--output win over these
+                      defaults and may combine with --out-dir
     --map FILE        source mapping file (program.map.json)
     --trace FILE      write execution trace as JSONL to FILE
     --all-variables   also report variables outside main's outer scope
@@ -629,5 +758,180 @@ mod tests {
         assert_eq!(asm_outcome.steps, mce_outcome.steps);
         assert_eq!(asm_outcome.variables, mce_outcome.variables);
         assert_eq!(asm_outcome.error, mce_outcome.error);
+    }
+
+    /// 生成把 payload 字节逐个 `writeb` 写出的目标程序（用于测试 out-dir 内容识别）。
+    fn emitter_asm(payload: &[u8]) -> String {
+        let mut source = String::from(".target cminus-reg-v1\nmain:\n");
+        for byte in payload {
+            source.push_str(&format!("    movn {byte}, r1\n    writeb r1\n"));
+        }
+        source.push_str("    halt\n");
+        source
+    }
+
+    fn emitter_request(dir: &std::path::Path, name: &str, payload: &[u8]) -> RunRequest {
+        let asm_path = dir.join(format!("{name}.asm"));
+        std::fs::write(&asm_path, emitter_asm(payload)).unwrap();
+        RunRequest {
+            path: asm_path.to_str().unwrap().to_string(),
+            ..RunRequest::default()
+        }
+    }
+
+    #[test]
+    fn out_base_prefers_stdin_stem_and_falls_back_to_program() {
+        let request = RunRequest {
+            path: "compiler.mce".to_string(),
+            stdin: Some("examples/01_basic.mc".to_string()),
+            ..RunRequest::default()
+        };
+        assert_eq!(out_base(&request), "01_basic");
+        let request = RunRequest {
+            path: "results/compiler.mce".to_string(),
+            ..RunRequest::default()
+        };
+        assert_eq!(out_base(&request), "compiler");
+    }
+
+    #[test]
+    fn classify_output_detects_assembly_mce_and_raw() {
+        assert_eq!(
+            classify_output(ADD_ONE_ASM.as_bytes()),
+            OutputKind::Assembly
+        );
+        let mce = encode_mce(&parse_assembly(ADD_ONE_ASM).unwrap());
+        assert_eq!(classify_output(&mce), OutputKind::Mce);
+        // 非汇编文本与非 UTF-8 字节按普通输出处理，不制造运行时状态。
+        assert_eq!(classify_output(b"hello, not asm\n"), OutputKind::Raw);
+        assert_eq!(classify_output(b"\xff\x00\x01"), OutputKind::Raw);
+        assert_eq!(classify_output(b""), OutputKind::Raw);
+    }
+
+    #[test]
+    fn out_dir_generates_asm_mce_and_result_json() {
+        let dir = temp_dir("outdir-asm");
+        let out_dir = dir.join("results").join("01_basic");
+        let stdin_path = dir.join("01_basic.mc");
+        std::fs::write(&stdin_path, "int main(void) { return 0; }\n").unwrap();
+        let mut request = emitter_request(&dir, "compiler", ADD_ONE_ASM.as_bytes());
+        request.stdin = Some(stdin_path.to_str().unwrap().to_string());
+        request.out_dir = Some(out_dir.to_str().unwrap().to_string());
+
+        let runner = test_runner();
+        let mut host: Vec<u8> = Vec::new();
+        let report = runner.execute(&request, &mut host).unwrap();
+        assert_eq!(report.outcome.status, Status::Ok);
+
+        // .asm 与程序 stdout 字节一致，.mce 可解码为同一汇编。
+        let asm_path = out_dir.join("01_basic.asm");
+        let mce_path = out_dir.join("01_basic.mce");
+        let result_path = out_dir.join("01_basic.result.json");
+        assert_eq!(std::fs::read(&asm_path).unwrap(), ADD_ONE_ASM.as_bytes());
+        let decoded = decode_mce(&std::fs::read(&mce_path).unwrap()).unwrap();
+        let expected = parse_assembly(ADD_ONE_ASM).unwrap();
+        assert_eq!(decoded.entries, expected.entries);
+        assert_eq!(decoded.variables, expected.variables);
+        // 结果 JSON 落盘且状态正确，宿主输出不再倾倒结果 JSON。
+        let result: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&result_path).unwrap()).unwrap();
+        assert_eq!(result["status"], "ok");
+        assert!(result["steps"].as_u64().unwrap() > 0);
+        assert!(!String::from_utf8(host).unwrap().contains("\"status\""));
+    }
+
+    #[test]
+    fn out_dir_mce_output_is_named_mce_without_asm() {
+        let dir = temp_dir("outdir-mce");
+        let out_dir = dir.join("out");
+        let payload = encode_mce(&parse_assembly(ADD_ONE_ASM).unwrap());
+        let request = RunRequest {
+            out_dir: Some(out_dir.to_str().unwrap().to_string()),
+            ..emitter_request(&dir, "compiler", &payload)
+        };
+        let runner = test_runner();
+        let mut host: Vec<u8> = Vec::new();
+        runner.execute(&request, &mut host).unwrap();
+        // base 回退到程序路径 stem；合法 MCE 只写 .mce。
+        let mce_path = out_dir.join("compiler.mce");
+        let decoded = decode_mce(&std::fs::read(&mce_path).unwrap()).unwrap();
+        let expected = parse_assembly(ADD_ONE_ASM).unwrap();
+        assert_eq!(decoded.entries, expected.entries);
+        assert_eq!(decoded.variables, expected.variables);
+        assert!(!mce_path.with_extension("asm").exists());
+        assert!(!mce_path.with_extension("out").exists());
+        assert!(out_dir.join("compiler.result.json").exists());
+    }
+
+    #[test]
+    fn out_dir_non_assembly_output_is_named_out() {
+        let dir = temp_dir("outdir-raw");
+        let out_dir = dir.join("out");
+        let request = RunRequest {
+            out_dir: Some(out_dir.to_str().unwrap().to_string()),
+            ..emitter_request(&dir, "compiler", b"plain output\x00\xff")
+        };
+        let runner = test_runner();
+        let mut host: Vec<u8> = Vec::new();
+        runner.execute(&request, &mut host).unwrap();
+        let out_path = out_dir.join("compiler.out");
+        assert_eq!(std::fs::read(&out_path).unwrap(), b"plain output\x00\xff");
+        assert!(!out_path.with_extension("asm").exists());
+        assert!(!out_path.with_extension("mce").exists());
+        assert!(out_dir.join("compiler.result.json").exists());
+        assert!(!String::from_utf8(host).unwrap().contains("\"status\""));
+    }
+
+    #[test]
+    fn explicit_stdout_and_output_override_out_dir_defaults() {
+        let dir = temp_dir("outdir-override");
+        let out_dir = dir.join("out");
+        let stdout_path = dir.join("explicit.asm");
+        let output_path = dir.join("explicit.result.json");
+        let mut request = RunRequest {
+            out_dir: Some(out_dir.to_str().unwrap().to_string()),
+            stdout: Some(stdout_path.to_str().unwrap().to_string()),
+            output: Some(output_path.to_str().unwrap().to_string()),
+            ..emitter_request(&dir, "compiler", ADD_ONE_ASM.as_bytes())
+        };
+        request.stdin = Some(dir.join("input.txt").to_str().unwrap().to_string());
+        std::fs::write(dir.join("input.txt"), b"").unwrap();
+        let runner = test_runner();
+        let mut host: Vec<u8> = Vec::new();
+        runner.execute(&request, &mut host).unwrap();
+        // 显式 --stdout/--output 优先：程序字节与结果 JSON 都在指定位置。
+        assert_eq!(std::fs::read(&stdout_path).unwrap(), ADD_ONE_ASM.as_bytes());
+        let result: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&output_path).unwrap()).unwrap();
+        assert_eq!(result["status"], "ok");
+        // out-dir 里不生成按内容命名的文件，也不生成默认结果 JSON。
+        assert!(!out_dir.join("input.asm").exists());
+        assert!(!out_dir.join("input.mce").exists());
+        assert!(!out_dir.join("input.out").exists());
+        assert!(!out_dir.join("input.result.json").exists());
+    }
+
+    #[test]
+    fn shell_run_accepts_out_dir_option() {
+        let dir = temp_dir("outdir-shell");
+        let out_dir = dir.join("results").join("02_logic");
+        let stdin_path = dir.join("02_logic.mc");
+        std::fs::write(&stdin_path, "int main(void) { return 0; }\n").unwrap();
+        let emitter_path = dir.join("compiler.asm");
+        std::fs::write(&emitter_path, emitter_asm(ADD_ONE_ASM.as_bytes())).unwrap();
+        let script = format!(
+            "run {} --stdin {} --out-dir {}\nexit\n",
+            emitter_path.display(),
+            stdin_path.display(),
+            out_dir.display()
+        );
+        let mut input = Cursor::new(script.into_bytes());
+        let mut host: Vec<u8> = Vec::new();
+        run_shell(&test_runner(), &mut input, &mut host).expect("shell failed");
+        // Shell 的 run 同样解析 --out-dir：三类文件齐全，宿主输出无结果 JSON。
+        assert!(out_dir.join("02_logic.asm").exists());
+        assert!(out_dir.join("02_logic.mce").exists());
+        assert!(out_dir.join("02_logic.result.json").exists());
+        assert!(!String::from_utf8(host).unwrap().contains("\"status\""));
     }
 }

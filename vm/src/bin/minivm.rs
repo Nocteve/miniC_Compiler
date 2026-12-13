@@ -4,7 +4,8 @@
 //! minivm program.asm|program.mce \
 //!   [--map program.map.json] [--output program.result.json] \
 //!   [--trace program.trace.jsonl] [--max-steps 1000000000] \
-//!   [--memory-words 16777216] [--stdin FILE] [--stdout FILE] [--all-variables]
+//!   [--memory-words 16777216] [--stdin FILE] [--stdout FILE] \
+//!   [--out-dir DIR] [--all-variables]
 //!
 //! minivm assemble input.asm output.mce
 //!
@@ -13,6 +14,12 @@
 //!
 //! 交互 Shell（提示符 `minivm>`）：run program.asm、./program.mce、
 //! assemble input.asm output.mce、help、exit；命令失败回到提示符。
+//!
+//! `--out-dir DIR` 自动建目录并按内容识别程序 stdout：合法文本汇编写
+//! `<base>.asm` 并额外装配 `<base>.mce`，合法 MCE 写 `<base>.mce`，
+//! 其余写 `<base>.out`；结果 JSON 默认写 `<DIR>/<base>.result.json`。
+//! `base` 取 `--stdin FILE` 的文件 stem，未给 `--stdin` 时取程序路径
+//! stem。显式 `--stdout`/`--output` 优先于 out-dir 默认值，可共存。
 //!
 //! 退出状态（架构文档 6.4）：0 正常；1 MiniC 运行时错误；
 //! 2 命令行、目标代码或文件错误；3 超过执行步数限制。
@@ -23,7 +30,7 @@
 
 use minivm::machine::{Memory, Status};
 use minivm::result::build_load_error_json;
-use minivm::shell::{assemble_file, run_shell, RunRequest, Runner};
+use minivm::shell::{assemble_file, result_json_path, run_shell, RunRequest, Runner};
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -44,6 +51,13 @@ OPTIONS:
     --stdin <FILE>       read program input bytes from FILE
     --stdout <FILE>      write program output bytes to FILE (instead of
                          the terminal); distinct from --output
+    --out-dir <DIR>      organize program output under DIR: captured stdout
+                         is named by content (assembly -> <base>.asm plus an
+                         assembled <base>.mce, MCE -> <base>.mce, anything
+                         else -> <base>.out) and the result JSON defaults to
+                         <DIR>/<base>.result.json instead of stdout; <base>
+                         is the --stdin FILE stem, else the program path stem;
+                         explicit --stdout/--output take precedence
     --max-steps <N>      maximum executed instructions (default: 1000000000)
     --memory-words <N>   linear memory size in 32-bit words
                          (default: 16777216, i.e. 64 MiB; must be positive)
@@ -56,9 +70,10 @@ INTERACTIVE SHELL (prompt 'minivm> '):
     assemble input.asm output.mce      assemble text assembly into MCE
     help / exit
 
-    In the shell, --stdin/--stdout/--output/--map/--trace/--all-variables
-    are accepted by run and ./; memory size and step limit are fixed at
-    startup. Programs that read from the console should use --stdin FILE.
+    In the shell, --stdin/--stdout/--output/--out-dir/--map/--trace/
+    --all-variables are accepted by run and ./; memory size and step limit
+    are fixed at startup. Programs that read from the console should use
+    --stdin FILE.
 ";
 
 #[derive(Debug)]
@@ -135,6 +150,14 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                         .clone(),
                 );
             }
+            "--out-dir" => {
+                index += 1;
+                request.out_dir = Some(
+                    args.get(index)
+                        .ok_or("--out-dir requires a directory path")?
+                        .clone(),
+                );
+            }
             "--max-steps" => {
                 index += 1;
                 let text = args.get(index).ok_or("--max-steps requires a number")?;
@@ -172,7 +195,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         index += 1;
     }
     let mode = if assemble_mode {
-        // run 选项（map/output/trace/stdin/stdout/all-variables）只对程序执行有意义，
+        // run 选项（map/output/trace/stdin/stdout/out-dir/all-variables）只对程序执行有意义，
         // assemble 与交互模式不得静默忽略它们。
         reject_unused_run_options(&request, "assemble")?;
         Mode::Assemble {
@@ -209,6 +232,9 @@ fn reject_unused_run_options(request: &RunRequest, mode: &str) -> Result<(), Str
     }
     if request.stdout.is_some() {
         unused.push("--stdout");
+    }
+    if request.out_dir.is_some() {
+        unused.push("--out-dir");
     }
     if request.all_variables {
         unused.push("--all-variables");
@@ -294,9 +320,12 @@ fn run_batch(runner: &Runner, request: &RunRequest) -> ExitCode {
         Ok(assembly) => assembly,
         Err(error) => {
             let result = build_load_error_json(&error.as_load_error());
-            match request.output.as_deref() {
+            match result_json_path(request) {
                 Some(path) => {
-                    let _ = std::fs::write(path, result.to_string());
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(&path, result.to_string());
                 }
                 None => {
                     println!("{result}");
@@ -512,5 +541,41 @@ mod tests {
         assert!(request.all_variables);
         assert_eq!(cli.max_steps, 7);
         assert_eq!(cli.memory_words, 32);
+    }
+
+    #[test]
+    fn out_dir_parses_in_batch_mode() {
+        let cli = parse_args(&args("program.mce --out-dir results/run")).expect("parse failed");
+        let request = cli.mode_batch().expect("expected batch mode");
+        assert_eq!(request.out_dir.as_deref(), Some("results/run"));
+        // --out-dir 可与显式 --stdout/--output 共存（后者优先）。
+        let cli = parse_args(&args(
+            "program.mce --out-dir d --stdout o.bin --output r.json",
+        ))
+        .expect("parse failed");
+        let request = cli.mode_batch().expect("expected batch mode");
+        assert_eq!(request.out_dir.as_deref(), Some("d"));
+        assert_eq!(request.stdout.as_deref(), Some("o.bin"));
+        assert_eq!(request.output.as_deref(), Some("r.json"));
+        // 缺少目录参数报错。
+        let error = parse_args(&args("program.mce --out-dir")).unwrap_err();
+        assert!(
+            error.contains("--out-dir requires a directory path"),
+            "got '{error}'"
+        );
+    }
+
+    #[test]
+    fn interactive_and_assemble_reject_out_dir() {
+        let error = parse_args(&args("--out-dir results/run")).unwrap_err();
+        assert!(
+            error.contains("interactive mode does not accept --out-dir"),
+            "got '{error}'"
+        );
+        let error = parse_args(&args("assemble a.asm b.mce --out-dir results/run")).unwrap_err();
+        assert!(
+            error.contains("assemble mode does not accept --out-dir"),
+            "got '{error}'"
+        );
     }
 }

@@ -212,6 +212,16 @@ impl ByteOutput for Vec<u8> {
     }
 }
 
+impl<T: ByteOutput + ?Sized> ByteOutput for &mut T {
+    fn write_byte(&mut self, byte: u8) -> Result<(), String> {
+        (**self).write_byte(byte)
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        (**self).flush()
+    }
+}
+
 impl<W: Write> ByteOutput for BufWriter<W> {
     fn write_byte(&mut self, byte: u8) -> Result<(), String> {
         self.write_all(&[byte]).map_err(|error| error.to_string())
