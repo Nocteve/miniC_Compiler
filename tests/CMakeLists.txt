@@ -39,4 +39,15 @@ if(Python3_Interpreter_FOUND)
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         COMMENT "Verifying MiniC compiler stages and examples"
     )
+
+    add_custom_target(check_mce
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/integration/run_mce.py"
+            --minicc "$<TARGET_FILE:minicc>"
+            --minivm "$<TARGET_FILE_DIR:minicc>/minivm${CMAKE_EXECUTABLE_SUFFIX}"
+            --source-root "${CMAKE_SOURCE_DIR}"
+            --output-root "${CMAKE_BINARY_DIR}/mce"
+        DEPENDS minicc rust_binaries
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Verifying MCE assembly, interactive shell, and batch execution"
+    )
 endif()

@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 pub const TARGET_ID: &str = "cminus-reg-v1";
 
 /// 默认最大执行步数。
-pub const DEFAULT_MAX_STEPS: u64 = 10_000_000;
+pub const DEFAULT_MAX_STEPS: u64 = 1_000_000_000;
 
 /// 解析后的单条可执行指令（跳转目标已解析为条目下标）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +163,7 @@ impl std::fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-fn is_identifier(text: &str) -> bool {
+pub(crate) fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     match chars.next() {
         Some(ch) if ch.is_ascii_alphabetic() || ch == '_' => {}

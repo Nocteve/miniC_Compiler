@@ -1,31 +1,39 @@
-//! minivm 命令行：加载并执行 cminus-reg-v1 目标程序。
+//! minivm 命令行：加载并执行 cminus-reg-v1 目标程序（文本 .asm 或 MCE）。
 //!
 //! ```text
-//! minivm program.asm \
-//!   --map program.map.json \
-//!   --output program.result.json \
-//!   [--trace program.trace.jsonl] \
-//!   [--max-steps 10000000] \
-//!   [--memory-words 1048576] \
-//!   [--all-variables]
+//! minivm program.asm|program.mce \
+//!   [--map program.map.json] [--output program.result.json] \
+//!   [--trace program.trace.jsonl] [--max-steps 1000000000] \
+//!   [--memory-words 16777216] [--stdin FILE] [--stdout FILE] [--all-variables]
+//!
+//! minivm assemble input.asm output.mce
+//!
+//! minivm [--memory-words N] [--max-steps N]     # 无程序参数：进入交互 Shell
 //! ```
+//!
+//! 交互 Shell（提示符 `minivm>`）：run program.asm、./program.mce、
+//! assemble input.asm output.mce、help、exit；命令失败回到提示符。
 //!
 //! 退出状态（架构文档 6.4）：0 正常；1 MiniC 运行时错误；
 //! 2 命令行、目标代码或文件错误；3 超过执行步数限制。
 //!
 //! 程序用 `writeb` 输出原始字节时，宿主的 result JSON 默认也写到 stdout；
-//! 用 `--output result.json` 可将两者分离，stdout 只保留程序字节。
+//! 用 `--output result.json` 可将两者分离；`--stdout FILE` 把程序字节单独
+//! 写入文件，与 `--output`（VM 结果 JSON）严格区分。
 
-use minivm::assembly::parse_assembly;
-use minivm::machine::{execute_io, ExecOptions, Memory, Status};
-use minivm::result::{build_load_error_json, build_result_json, parse_map, trace_jsonl};
+use minivm::machine::{Memory, Status};
+use minivm::result::build_load_error_json;
+use minivm::shell::{assemble_file, run_shell, RunRequest, Runner};
+use std::io::Write;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
 minivm — MiniC register-target virtual machine (cminus-reg-v1)
 
 USAGE:
-    minivm <program.asm> [OPTIONS]
+    minivm <program.asm|program.mce> [OPTIONS]   execute a target program
+    minivm assemble <input.asm> <output.mce>     assemble text assembly into MCE
+    minivm [OPTIONS]                             interactive shell (no program)
 
 OPTIONS:
     --map <FILE>         source mapping file (program.map.json)
@@ -33,22 +41,38 @@ OPTIONS:
                          use this to separate host output from raw
                          program bytes produced by writeb
     --trace <FILE>       write execution trace as JSONL to FILE
-    --max-steps <N>      maximum executed instructions (default: 10000000)
+    --stdin <FILE>       read program input bytes from FILE
+    --stdout <FILE>      write program output bytes to FILE (instead of
+                         the terminal); distinct from --output
+    --max-steps <N>      maximum executed instructions (default: 1000000000)
     --memory-words <N>   linear memory size in 32-bit words
-                         (default: 1048576, i.e. 4 MiB; must be positive)
+                         (default: 16777216, i.e. 64 MiB; must be positive)
     --all-variables      also report variables outside main's outer scope
     -h, --help           print this help
+
+INTERACTIVE SHELL (prompt 'minivm> '):
+    run program[.asm|.mce] [OPTIONS]   execute a target program
+    ./program.mce [OPTIONS]            same, without the run keyword
+    assemble input.asm output.mce      assemble text assembly into MCE
+    help / exit
+
+    In the shell, --stdin/--stdout/--output/--map/--trace/--all-variables
+    are accepted by run and ./; memory size and step limit are fixed at
+    startup. Programs that read from the console should use --stdin FILE.
 ";
 
 #[derive(Debug)]
+enum Mode {
+    Batch(RunRequest),
+    Assemble { input: String, output: String },
+    Interactive,
+}
+
+#[derive(Debug)]
 struct Cli {
-    program: String,
-    map: Option<String>,
-    output: Option<String>,
-    trace: Option<String>,
+    mode: Mode,
     max_steps: u64,
     memory_words: usize,
-    all_variables: bool,
 }
 
 fn parse_memory_words(text: &str) -> Result<usize, String> {
@@ -65,25 +89,23 @@ fn parse_memory_words(text: &str) -> Result<usize, String> {
 }
 
 fn parse_args(args: &[String]) -> Result<Cli, String> {
-    let mut cli = Cli {
-        program: String::new(),
-        map: None,
-        output: None,
-        trace: None,
-        max_steps: minivm::assembly::DEFAULT_MAX_STEPS,
-        memory_words: minivm::machine::DEFAULT_MEMORY_WORDS,
-        all_variables: false,
-    };
+    let mut request = RunRequest::default();
+    let mut program: Option<String> = None;
+    let mut assemble_mode = false;
+    let mut assemble_input: Option<String> = None;
+    let mut assemble_output: Option<String> = None;
+    let mut max_steps = minivm::assembly::DEFAULT_MAX_STEPS;
+    let mut memory_words = minivm::machine::DEFAULT_MEMORY_WORDS;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--map" => {
                 index += 1;
-                cli.map = Some(args.get(index).ok_or("--map requires a file path")?.clone());
+                request.map = Some(args.get(index).ok_or("--map requires a file path")?.clone());
             }
             "--output" => {
                 index += 1;
-                cli.output = Some(
+                request.output = Some(
                     args.get(index)
                         .ok_or("--output requires a file path")?
                         .clone(),
@@ -91,54 +113,114 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             }
             "--trace" => {
                 index += 1;
-                cli.trace = Some(
+                request.trace = Some(
                     args.get(index)
                         .ok_or("--trace requires a file path")?
+                        .clone(),
+                );
+            }
+            "--stdin" => {
+                index += 1;
+                request.stdin = Some(
+                    args.get(index)
+                        .ok_or("--stdin requires a file path")?
+                        .clone(),
+                );
+            }
+            "--stdout" => {
+                index += 1;
+                request.stdout = Some(
+                    args.get(index)
+                        .ok_or("--stdout requires a file path")?
                         .clone(),
                 );
             }
             "--max-steps" => {
                 index += 1;
                 let text = args.get(index).ok_or("--max-steps requires a number")?;
-                cli.max_steps = text
+                max_steps = text
                     .parse()
                     .map_err(|_| format!("invalid --max-steps value '{text}'"))?;
             }
             "--memory-words" => {
                 index += 1;
                 let text = args.get(index).ok_or("--memory-words requires a number")?;
-                cli.memory_words = parse_memory_words(text)?;
+                memory_words = parse_memory_words(text)?;
             }
-            "--all-variables" => cli.all_variables = true,
+            "--all-variables" => request.all_variables = true,
             "-h" | "--help" => return Err("help".to_string()),
             other if other.starts_with("--") => {
                 return Err(format!("unknown option '{other}'"));
             }
+            "assemble" if !assemble_mode && program.is_none() => assemble_mode = true,
             other => {
-                if !cli.program.is_empty() {
+                if assemble_mode {
+                    if assemble_input.is_none() {
+                        assemble_input = Some(other.to_string());
+                    } else if assemble_output.is_none() {
+                        assemble_output = Some(other.to_string());
+                    } else {
+                        return Err(format!("unexpected extra argument '{other}'"));
+                    }
+                } else if program.is_some() {
                     return Err(format!("unexpected extra argument '{other}'"));
+                } else {
+                    program = Some(other.to_string());
                 }
-                cli.program = other.to_string();
             }
         }
         index += 1;
     }
-    if cli.program.is_empty() {
-        return Err("missing program file".to_string());
-    }
-    Ok(cli)
+    let mode = if assemble_mode {
+        // run 选项（map/output/trace/stdin/stdout/all-variables）只对程序执行有意义，
+        // assemble 与交互模式不得静默忽略它们。
+        reject_unused_run_options(&request, "assemble")?;
+        Mode::Assemble {
+            input: assemble_input.ok_or("assemble requires an input .asm and an output .mce")?,
+            output: assemble_output.ok_or("assemble requires an input .asm and an output .mce")?,
+        }
+    } else if let Some(path) = program {
+        request.path = path;
+        Mode::Batch(request)
+    } else {
+        reject_unused_run_options(&request, "interactive")?;
+        Mode::Interactive
+    };
+    Ok(Cli {
+        mode,
+        max_steps,
+        memory_words,
+    })
 }
 
-fn write_output(path: Option<&str>, text: &str) -> Result<(), String> {
-    match path {
-        Some(path) => {
-            std::fs::write(path, text).map_err(|error| format!("cannot write '{path}': {error}"))
-        }
-        None => {
-            println!("{text}");
-            Ok(())
-        }
+fn reject_unused_run_options(request: &RunRequest, mode: &str) -> Result<(), String> {
+    let mut unused: Vec<&str> = Vec::new();
+    if request.map.is_some() {
+        unused.push("--map");
     }
+    if request.output.is_some() {
+        unused.push("--output");
+    }
+    if request.trace.is_some() {
+        unused.push("--trace");
+    }
+    if request.stdin.is_some() {
+        unused.push("--stdin");
+    }
+    if request.stdout.is_some() {
+        unused.push("--stdout");
+    }
+    if request.all_variables {
+        unused.push("--all-variables");
+    }
+    if !unused.is_empty() {
+        return Err(format!(
+            "{mode} mode does not accept {} (they require a program file: \
+             minivm <program.asm|program.mce> [OPTIONS])",
+            unused.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -156,64 +238,90 @@ fn main() -> ExitCode {
         }
     };
 
-    let source = match std::fs::read_to_string(&cli.program) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("minivm: error: cannot read '{}': {error}", cli.program);
-            return ExitCode::from(2);
+    match cli.mode {
+        Mode::Assemble { input, output } => match assemble_file(&input, &output) {
+            Ok(assembly) => {
+                println!(
+                    "assembled '{}' -> '{}' ({} entries, {} variables)",
+                    input,
+                    output,
+                    assembly.entries.len(),
+                    assembly.variables.len()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("minivm: target code error in '{input}': {error}");
+                ExitCode::from(Status::TargetError.exit_code())
+            }
+        },
+        Mode::Interactive => {
+            let runner = Runner {
+                memory_words: cli.memory_words,
+                max_steps: cli.max_steps,
+                inherit_stdio: true,
+            };
+            let stdin = std::io::stdin();
+            let mut input = stdin.lock();
+            let stdout = std::io::stdout();
+            let mut output = std::io::BufWriter::new(stdout.lock());
+            match run_shell(&runner, &mut input, &mut output) {
+                Ok(()) => {
+                    let _ = output.flush();
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    let _ = output.flush();
+                    eprintln!("minivm: error: {message}");
+                    ExitCode::from(2)
+                }
+            }
         }
-    };
+        Mode::Batch(request) => {
+            let runner = Runner {
+                memory_words: cli.memory_words,
+                max_steps: cli.max_steps,
+                inherit_stdio: true,
+            };
+            run_batch(&runner, &request)
+        }
+    }
+}
 
-    let assembly = match parse_assembly(&source) {
+fn run_batch(runner: &Runner, request: &RunRequest) -> ExitCode {
+    // 先走加载路径：加载错误沿用原有行为（结果 JSON 写 --output 或 stdout，退出码 2）。
+    let assembly = match runner.load_program(&request.path) {
         Ok(assembly) => assembly,
         Err(error) => {
-            eprintln!("minivm: target code error in '{}': {error}", cli.program);
-            let result = build_load_error_json(&error);
-            let _ = write_output(cli.output.as_deref(), &result.to_string());
-            return ExitCode::from(Status::TargetError.exit_code());
+            let result = build_load_error_json(&error.as_load_error());
+            match request.output.as_deref() {
+                Some(path) => {
+                    let _ = std::fs::write(path, result.to_string());
+                }
+                None => {
+                    println!("{result}");
+                }
+            }
+            eprintln!("minivm: target code error in '{}': {error}", request.path);
+            return ExitCode::from(2);
         }
     };
 
-    let map = cli
-        .map
-        .as_deref()
-        .map(|path| match std::fs::read_to_string(path) {
-            Ok(text) => Some(text),
-            Err(error) => {
-                eprintln!("minivm: warning: cannot read map '{path}': {error}");
-                None
-            }
-        })
-        .and_then(|text| text.and_then(|text| parse_map(&text)));
-
-    let outcome = execute_io(
-        &assembly,
-        &ExecOptions {
-            max_steps: cli.max_steps,
-            collect_trace: cli.trace.is_some(),
-            memory_words: cli.memory_words,
-        },
-        &mut minivm::machine::StdinByteInput::new(),
-        &mut minivm::machine::StdoutByteOutput::new(),
-    );
-
-    if let Some(trace_path) = cli.trace.as_deref() {
-        if let Err(error) = std::fs::write(trace_path, trace_jsonl(&outcome.trace)) {
-            eprintln!("minivm: error: cannot write '{trace_path}': {error}");
+    let stdout = std::io::stdout();
+    let mut host = std::io::BufWriter::new(stdout.lock());
+    let report = match runner.execute_loaded(&assembly, request, &mut host) {
+        Ok(report) => report,
+        Err(message) => {
+            let _ = host.flush();
+            eprintln!("minivm: error: {message}");
             return ExitCode::from(2);
         }
-    }
+    };
+    let _ = host.flush();
 
-    let result = build_result_json(&outcome, map.as_ref(), cli.all_variables);
-    let text = serde_json::to_string_pretty(&result).expect("result JSON");
-    if let Err(error) = write_output(cli.output.as_deref(), &text) {
-        eprintln!("minivm: error: {error}");
-        return ExitCode::from(2);
-    }
-
-    if let Some(error) = &outcome.error {
-        let location = &result["error"]["location"];
-        let file = location["file"].as_str().unwrap_or(&cli.program);
+    if let Some(error) = &report.outcome.error {
+        let location = &report.result_json["error"]["location"];
+        let file = location["file"].as_str().unwrap_or(&request.path);
         let line = location["line"].as_u64().unwrap_or(error.asm_line as u64);
         let column = location["column"].as_u64();
         if let Some(column) = column {
@@ -228,8 +336,17 @@ fn main() -> ExitCode {
             );
         }
     }
+    ExitCode::from(report.outcome.status.exit_code())
+}
 
-    ExitCode::from(outcome.status.exit_code())
+impl Cli {
+    #[cfg(test)]
+    fn mode_batch(&self) -> Option<&RunRequest> {
+        match &self.mode {
+            Mode::Batch(request) => Some(request),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -243,9 +360,65 @@ mod tests {
     }
 
     #[test]
-    fn memory_words_defaults_to_one_mib_of_words() {
+    fn defaults_are_unified_resource_constants() {
         let cli = parse_args(&args("program.asm")).expect("parse failed");
-        assert_eq!(cli.memory_words, 1_048_576);
+        assert_eq!(cli.memory_words, 16_777_216);
+        assert_eq!(cli.max_steps, 1_000_000_000);
+        match cli.mode {
+            Mode::Batch(request) => assert_eq!(request.path, "program.asm"),
+            _ => panic!("expected batch mode"),
+        }
+    }
+
+    #[test]
+    fn no_program_means_interactive_mode() {
+        let cli = parse_args(&args("")).expect("parse failed");
+        assert!(matches!(cli.mode, Mode::Interactive));
+        assert_eq!(cli.memory_words, 16_777_216);
+        assert_eq!(cli.max_steps, 1_000_000_000);
+        let cli = parse_args(&args("--memory-words 64 --max-steps 5")).expect("parse failed");
+        assert!(matches!(cli.mode, Mode::Interactive));
+        assert_eq!(cli.memory_words, 64);
+        assert_eq!(cli.max_steps, 5);
+    }
+
+    #[test]
+    fn mce_program_and_stdio_options_parse_in_batch() {
+        let cli = parse_args(&args(
+            "program.mce --stdin in.bin --stdout out.bin --output r.json --map m.json --trace t.jsonl",
+        ))
+        .expect("parse failed");
+        match cli.mode {
+            Mode::Batch(request) => {
+                assert_eq!(request.path, "program.mce");
+                assert_eq!(request.stdin.as_deref(), Some("in.bin"));
+                assert_eq!(request.stdout.as_deref(), Some("out.bin"));
+                assert_eq!(request.output.as_deref(), Some("r.json"));
+                assert_eq!(request.map.as_deref(), Some("m.json"));
+                assert_eq!(request.trace.as_deref(), Some("t.jsonl"));
+            }
+            _ => panic!("expected batch mode"),
+        }
+    }
+
+    #[test]
+    fn assemble_subcommand_parses() {
+        let cli = parse_args(&args("assemble input.asm output.mce")).expect("parse failed");
+        match cli.mode {
+            Mode::Assemble { input, output } => {
+                assert_eq!(input, "input.asm");
+                assert_eq!(output, "output.mce");
+            }
+            _ => panic!("expected assemble mode"),
+        }
+        // assemble 模式资源参数仍可在启动时给出。
+        let cli =
+            parse_args(&args("--memory-words 64 assemble a.asm b.mce")).expect("parse failed");
+        assert_eq!(cli.memory_words, 64);
+        assert!(matches!(cli.mode, Mode::Assemble { .. }));
+        // 参数不足报错。
+        let error = parse_args(&args("assemble only-input.asm")).unwrap_err();
+        assert!(error.contains("assemble requires"));
     }
 
     #[test]
@@ -278,10 +451,66 @@ mod tests {
             "program.asm --map m.json --output r.json --trace t.jsonl --max-steps 5 --all-variables",
         ))
         .expect("parse failed");
-        assert_eq!(cli.map.as_deref(), Some("m.json"));
-        assert_eq!(cli.output.as_deref(), Some("r.json"));
-        assert_eq!(cli.trace.as_deref(), Some("t.jsonl"));
         assert_eq!(cli.max_steps, 5);
-        assert!(cli.all_variables);
+        assert!(cli.mode_batch().is_some());
+    }
+
+    #[test]
+    fn unknown_option_is_rejected() {
+        let error = parse_args(&args("program.asm --frobnicate")).unwrap_err();
+        assert!(error.contains("unknown option"), "got '{error}'");
+    }
+
+    #[test]
+    fn interactive_rejects_run_options_instead_of_ignoring_them() {
+        let error = parse_args(&args("--output foo.json")).unwrap_err();
+        assert!(
+            error.contains("interactive mode does not accept --output"),
+            "got '{error}'"
+        );
+        let error = parse_args(&args("--stdin in.bin --stdout out.bin")).unwrap_err();
+        assert!(
+            error.contains("--stdin") && error.contains("--stdout"),
+            "got '{error}'"
+        );
+        let error = parse_args(&args("--map m.json --trace t.jsonl --all-variables")).unwrap_err();
+        assert!(error.contains("--map"), "got '{error}'");
+        // 资源参数在交互启动时仍然合法。
+        let cli = parse_args(&args("--memory-words 64 --max-steps 5")).expect("parse failed");
+        assert!(matches!(cli.mode, Mode::Interactive));
+    }
+
+    #[test]
+    fn assemble_rejects_run_options_but_allows_resources() {
+        let error = parse_args(&args("assemble a.asm b.mce --trace t.jsonl")).unwrap_err();
+        assert!(
+            error.contains("assemble mode does not accept --trace"),
+            "got '{error}'"
+        );
+        let error = parse_args(&args("assemble a.asm b.mce --output r.json")).unwrap_err();
+        assert!(error.contains("--output"), "got '{error}'");
+        // 资源参数允许（对 assemble 无实际意义但不与 run 选项混淆）。
+        let cli =
+            parse_args(&args("assemble --memory-words 64 a.asm b.mce")).expect("parse failed");
+        assert!(matches!(cli.mode, Mode::Assemble { .. }));
+        assert_eq!(cli.memory_words, 64);
+    }
+
+    #[test]
+    fn batch_keeps_all_existing_and_new_options() {
+        let cli = parse_args(&args(
+            "program.mce --stdin i --stdout o --output r --map m --trace t --max-steps 7 \
+             --memory-words 32 --all-variables",
+        ))
+        .expect("parse failed");
+        let request = cli.mode_batch().expect("expected batch mode");
+        assert_eq!(request.stdin.as_deref(), Some("i"));
+        assert_eq!(request.stdout.as_deref(), Some("o"));
+        assert_eq!(request.output.as_deref(), Some("r"));
+        assert_eq!(request.map.as_deref(), Some("m"));
+        assert_eq!(request.trace.as_deref(), Some("t"));
+        assert!(request.all_variables);
+        assert_eq!(cli.max_steps, 7);
+        assert_eq!(cli.memory_words, 32);
     }
 }

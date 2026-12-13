@@ -21,8 +21,8 @@ use crate::assembly::{Assembly, Entry, Instr};
 use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Read, Write};
 
-/// 默认线性内存大小：1_048_576 个 32 位字单元（共 4 MiB）。
-pub const DEFAULT_MEMORY_WORDS: usize = 1_048_576;
+/// 默认线性内存大小：16_777_216 个 32 位字单元（共 64 MiB）。
+pub const DEFAULT_MEMORY_WORDS: usize = 16_777_216;
 
 /// 执行结束状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,7 +179,7 @@ impl ByteOutput for StdoutByteOutput {
     }
 
     fn flush(&mut self) -> Result<(), String> {
-        self.inner.flush().map_err(|error| error.to_string())
+        Write::flush(&mut self.inner).map_err(|error| error.to_string())
     }
 }
 
@@ -194,10 +194,31 @@ impl<T: AsRef<[u8]>> ByteInput for std::io::Cursor<T> {
     }
 }
 
+impl<R: Read> ByteInput for BufReader<R> {
+    fn read_byte(&mut self) -> Result<i32, String> {
+        let mut byte = [0u8; 1];
+        match self.read(&mut byte) {
+            Ok(0) => Ok(-1),
+            Ok(_) => Ok(byte[0] as i32),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
 impl ByteOutput for Vec<u8> {
     fn write_byte(&mut self, byte: u8) -> Result<(), String> {
         self.push(byte);
         Ok(())
+    }
+}
+
+impl<W: Write> ByteOutput for BufWriter<W> {
+    fn write_byte(&mut self, byte: u8) -> Result<(), String> {
+        self.write_all(&[byte]).map_err(|error| error.to_string())
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        Write::flush(self).map_err(|error| error.to_string())
     }
 }
 
@@ -246,7 +267,7 @@ pub struct ExecOptions {
     pub max_steps: u64,
     /// 是否记录执行轨迹。
     pub collect_trace: bool,
-    /// 线性内存的字单元数（默认 1_048_576，即 4 MiB）。
+    /// 线性内存的字单元数（默认 16_777_216，即 64 MiB）。
     pub memory_words: usize,
 }
 
@@ -773,7 +794,13 @@ mod tests {
 
     fn run(source: &str) -> ExecOutcome {
         let asm = parse_assembly(source).expect("load failed");
-        execute(&asm, ExecOptions::default())
+        execute(
+            &asm,
+            ExecOptions {
+                memory_words: 1024,
+                ..ExecOptions::default()
+            },
+        )
     }
 
     const HEADER: &str = ".target cminus-reg-v1\n.int v1\n.int v2\nmain:\n";
@@ -981,7 +1008,8 @@ mod tests {
     // ---- 字节输入输出与线性内存 ----
 
     fn run_io(source: &str, input_bytes: &[u8]) -> (ExecOutcome, Vec<u8>) {
-        run_io_with_memory(source, input_bytes, DEFAULT_MEMORY_WORDS)
+        // 测试默认使用小内存；需要特定容量的用例显式传入。
+        run_io_with_memory(source, input_bytes, 1024)
     }
 
     fn run_io_with_memory(
@@ -1324,16 +1352,27 @@ mod tests {
     }
 
     #[test]
-    fn last_word_of_default_memory_is_addressable() {
-        // 默认 1_048_576 个单元，最高有效地址为 1_048_575。
-        let (outcome, _) = run_io(
+    fn last_word_of_sized_memory_is_addressable() {
+        // 显式指定 1_048_576 个单元时，最高有效地址为 1_048_575。
+        let (outcome, _) = run_io_with_memory(
             &format!(
                 "{IO_HEADER}    movn 1048575, r1\n    movn 11, r2\n    mstore r2, r1\n    mload r1, r3\n    store r3, [v1]\n    halt\n"
             ),
             b"",
+            1_048_576,
         );
         assert_eq!(outcome.status, Status::Ok);
         assert_eq!(outcome.variables[0], ("v1".to_string(), 11));
+    }
+
+    #[test]
+    fn default_resource_constants_are_unified() {
+        // 库默认与 CLI 默认共用同一组常量（64 MiB 内存、10^9 步）。
+        let options = ExecOptions::default();
+        assert_eq!(options.memory_words, DEFAULT_MEMORY_WORDS);
+        assert_eq!(options.memory_words, 16_777_216);
+        assert_eq!(options.max_steps, crate::assembly::DEFAULT_MAX_STEPS);
+        assert_eq!(options.max_steps, 1_000_000_000);
     }
 
     #[test]

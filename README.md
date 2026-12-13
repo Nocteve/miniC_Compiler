@@ -65,7 +65,7 @@ cmake -S . -B build
 cmake --build build -j4
 ```
 
-可执行文件统一位于 `build/bin/`。C 与 Rust 源码均按源码级跨平台设计，需要在每个操作系统上分别构建；同一份 `.asm` 和 `.map.json` 可交给对应平台的虚拟机执行。
+可执行文件统一位于 `build/bin/`。C 与 Rust 源码均按源码级跨平台设计，需要在每个操作系统上分别构建；同一份 `.asm`、`.mce` 和 `.map.json` 可交给对应平台的虚拟机执行。
 
 当前已在 Windows 上完成完整验证；在 WSL2 Ubuntu 中使用原生 Linux GCC 以严格 C17 和 `-Werror` 构建全部 C 编译器源码、运行三个正式示例及语义错误用例，并确认生成的目标汇编与 Windows 一致。Rust 虚拟机的 Linux 构建以及 macOS 构建仍需在具备相应工具链的环境中实测。
 
@@ -109,11 +109,50 @@ cmake --build build -j4
 
 常用虚拟机参数：
 
-- `--max-steps N`：修改最大执行步数；
-- `--memory-words N`：修改线性 `int32` 内存容量，默认 1,048,576 个单元；
+- `--max-steps N`：修改最大执行步数，默认 1,000,000,000；
+- `--memory-words N`：修改线性 `int32` 内存容量，默认 16,777,216 个单元（64 MiB）；
+- `--stdin FILE`、`--stdout FILE`：分别连接程序的标准输入和标准输出；
 - `--all-variables`：输出非 `main` 最外层作用域变量；
 - `--output FILE`：保存结果 JSON；
 - `--trace FILE`：保存 JSONL 执行轨迹。
+
+## MCE 与交互式虚拟机
+
+把文本汇编装配为虚拟机可执行文件，并直接运行：
+
+```bash
+./build/bin/minivm.exe assemble results/compile/program.asm results/compile/program.mce
+./build/bin/minivm.exe results/compile/program.mce
+```
+
+不带目标文件启动时进入交互模式：
+
+```bash
+./build/bin/minivm.exe
+```
+
+常用命令：
+
+```text
+run results/compile/program.asm
+./results/compile/program.mce
+assemble results/compile/program.asm results/compile/program.mce
+help
+exit
+```
+
+在交互模式中运行 MiniC 版编译器、装配并执行生成的程序：
+
+```text
+./build/bin/minivm.exe assemble build/bootstrap/stage1/program.asm build/bootstrap/compiler.mce
+./build/bin/minivm.exe
+minivm> ./build/bootstrap/compiler.mce --stdin examples/01_basic.mc --stdout build/bootstrap/01_basic.asm
+minivm> assemble build/bootstrap/01_basic.asm build/bootstrap/01_basic.mce
+minivm> ./build/bootstrap/01_basic.mce
+minivm> exit
+```
+
+内存容量和最大步数在启动时指定，未指定则使用上述默认值。交互命令中的 `--stdout` 保存程序输出，`--output` 保存虚拟机结果 JSON。
 
 ## 字节 I/O 与地址内存
 
@@ -146,7 +185,8 @@ while (ch >= 0) {
 | `program.cfg.json/svg` | 原始控制流图 |
 | `program.opt.cfg.json/svg` | 优化后控制流图 |
 | `program.opt.json` | 优化统计 |
-| `program.asm` | 寄存器目标代码 |
+| `program.asm` | 寄存器目标汇编 |
+| `program.mce` | 由 `assemble` 生成的虚拟机可执行文件 |
 | `program.map.json` | TAC、目标代码、源位置及变量映射 |
 | `program.result.json` | 执行状态、最终变量或错误 |
 | `program.trace.jsonl` | 执行轨迹 |
@@ -162,27 +202,24 @@ ctest --test-dir build --output-on-failure
 cargo test --manifest-path vm/Cargo.toml
 ```
 
-MiniC 版编译器的阶段产物与示例验证（共 23 项检查，包含 `stage2 == stage3`）：
+MiniC 版编译器的阶段产物与示例验证（共 23 项检查，包含 `stage2 == stage3`），以及 MCE 与交互式虚拟机验证（共 31 项检查）：
 
 ```bash
-python tests/integration/run_bootstrap.py \
-  --minicc build/bin/minicc.exe \
-  --minivm build/bin/minivm.exe \
-  --source-root . \
-  --output-root build/bootstrap
+cmake --build build --target check_bootstrap
+cmake --build build --target check_mce
 ```
 
-在其他平台将上述可执行文件路径替换为 `build/bin/minicc` 和 `build/bin/minivm`。
+MSVC 等多配置生成器需要增加 `--config Debug`。在其他平台直接运行测试脚本时，将可执行文件路径替换为 `build/bin/minicc` 和 `build/bin/minivm`。
 
 测试包括：
 
 - 前端 44 个测试、415 项检查；
 - 公共基础设施和语义分析 2433 项检查；
 - TAC、CFG、优化 340 项检查；
-- Rust 虚拟机 77 个测试；
+- Rust 虚拟机 107 个测试（库 94 个、CLI 13 个）；
 - 后端 21 个测试，其中 C 代码生成包含 134 项断言；
 - 端到端集成 662 项检查：三个正式示例、优化等价性、错误阶段、运行时源位置、结果文件、HTML/SVG 和重复编译确定性；
-- MinGW 与 MSVC 的根 CTest 均为 7/7，通过 `check_bootstrap` 目标可单独执行 MiniC 版编译器验证。
+- MinGW 与 MSVC 的根 CTest 均为 7/7；`check_bootstrap` 执行 MiniC 版编译器 23 项检查，`check_mce` 执行 MCE 与交互式虚拟机 31 项检查。
 
 ## 正式示例结果
 

@@ -249,7 +249,13 @@ mod tests {
 
     fn run(source: &str, map_json: Option<&str>, all_variables: bool) -> Value {
         let asm = parse_assembly(source).expect("load failed");
-        let outcome = execute(&asm, ExecOptions::default());
+        let outcome = execute(
+            &asm,
+            ExecOptions {
+                memory_words: 1024,
+                ..ExecOptions::default()
+            },
+        );
         let map = map_json.and_then(parse_map);
         build_result_json(&outcome, map.as_ref(), all_variables)
     }

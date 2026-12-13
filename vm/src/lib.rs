@@ -7,11 +7,15 @@
 
 pub mod assembly;
 pub mod machine;
+pub mod mce;
 pub mod result;
+pub mod shell;
 
 pub use assembly::{parse_assembly, Assembly, LoadError};
 pub use machine::{
     execute, execute_io, ByteInput, ByteOutput, ErrorCategory, ExecError, ExecOutcome, Memory,
     Status, StdinByteInput, StdoutByteOutput, TraceEvent, DEFAULT_MEMORY_WORDS,
 };
+pub use mce::{decode_mce, encode_mce, MceError, MCE_MAGIC, MCE_VERSION};
 pub use result::{build_result_json, MapFile, DEFAULT_MAX_STEPS};
+pub use shell::{assemble_file, run_shell, ProgramLoadError, RunRequest, Runner, PROMPT};
