@@ -8,6 +8,8 @@
  *   - 目标机标识 .target cminus-reg-v1
  *   - 课件原有指令：movn/mov/load/store/add/sub/times/div/printi/printb
  *   - 项目扩展指令：neg/not/lt/gt/le/ge/eq/ne/jmp/cjmp/halt
+ *   - 字节控制台与内存访问指令：readb/writeb/mload/mstore
+ *     （load/store 的地址按 32 位字编号）
  *   - 虚拟寄存器 r1..rn：TAC 临时变量 ti 固定映射到 ri（TAC 操作数为
  *     TAC_OPERAND_TEMPORARY、as.index = i - 1），常量与源变量操作数通过
  *     辅助寄存器（编号从 temporary_count + 1 起）暂存，分配按 TAC 指令
@@ -75,7 +77,11 @@ typedef enum {
     TARGET_OP_PRINTI, /* printi r（课件兼容） */
     TARGET_OP_PRINTB, /* printb r（课件兼容） */
     TARGET_OP_LABEL,  /* 标号定义 L:（写出为独立行） */
-    TARGET_OP_HALT    /* halt                 */
+    TARGET_OP_HALT,   /* halt                 */
+    TARGET_OP_READB,  /* readb r              */
+    TARGET_OP_WRITEB, /* writeb r             */
+    TARGET_OP_MLOAD,  /* mload rAddr, rDst    */
+    TARGET_OP_MSTORE  /* mstore rValue, rAddr */
 } TargetOpcode;
 
 typedef enum {
@@ -105,7 +111,7 @@ typedef struct {
 /* 变量映射表条目：内部名、源名称、类型、作用域、是否 main 最外层。 */
 typedef struct {
     char ir_name[TARGET_TEXT_LEN];
-    char source_name[TARGET_TEXT_LEN]; /* 临时变量为空字符串 */
+    char *source_name;                 /* 动态拥有，不限制长度；临时变量为空字符串 */
     char type_name[8];                 /* "int" 或 "bool" */
     int scope_id;
     bool main_outer;
@@ -122,7 +128,7 @@ typedef struct {
 
 typedef struct {
     char target_name[32];
-    char source_file[TARGET_PATH_LEN]; /* 可能为空字符串 */
+    char *source_file; /* 动态拥有，可能为 NULL 或空字符串 */
 
     char **variable_decls; /* 需要 .int 声明的存储单元（仅源变量，声明顺序） */
     size_t variable_decl_count;

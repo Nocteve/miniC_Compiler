@@ -100,15 +100,37 @@ void tac_instruction_to_string(const TacInstruction *insn, char *buf, size_t buf
     case TAC_INSN_LABEL:
         snprintf(buf, buf_size, "Label %s", a);
         break;
+    case TAC_INSN_READ_BYTE:
+        snprintf(buf, buf_size, "%s = ReadByte()", r);
+        break;
+    case TAC_INSN_WRITE_BYTE:
+        snprintf(buf, buf_size, "WriteByte(%s)", a);
+        break;
+    case TAC_INSN_LOAD_MEM:
+        snprintf(buf, buf_size, "%s = LoadMem(%s)", r, a);
+        break;
+    case TAC_INSN_STORE_MEM:
+        snprintf(buf, buf_size, "StoreMem(%s, %s)", a, b);
+        break;
+    case TAC_INSN_PRINT_INT:
+        snprintf(buf, buf_size, "PrintInt(%s)", a);
+        break;
+    case TAC_INSN_PRINT_BOOL:
+        snprintf(buf, buf_size, "PrintBool(%s)", a);
+        break;
     }
 }
 
 bool tac_instruction_may_trap(const TacInstruction *insn) {
     if (insn->opcode == TAC_INSN_UNARY)
         return insn->operator == TAC_UNOP_NEG;
+    if (insn->opcode == TAC_INSN_WRITE_BYTE ||
+        insn->opcode == TAC_INSN_LOAD_MEM ||
+        insn->opcode == TAC_INSN_STORE_MEM)
+        return true; /* write_byte 取值范围、load/store 地址由虚拟机检查 */
     if (insn->opcode != TAC_INSN_BINARY)
         return false;
-    return true; /* 算术可能溢出，除法可能除零或溢出 */
+    return insn->operator <= TAC_OP_DIV; /* 仅算术运算可能溢出或除零，比较运算不会陷阱 */
 }
 
 /* ---------------- 程序 ---------------- */
@@ -140,14 +162,18 @@ bool tac_program_clone(const TacProgram *src, TacProgram *out) {
         tac_program_destroy(out);
         return false;
     }
-    memcpy(out->instructions, src->instructions,
-           sizeof(TacInstruction) * src->instruction_count);
-    memcpy(out->variables, src->variables, sizeof(TacVariable) * src->variable_count);
-    memcpy(out->temporary_types, src->temporary_types,
-           sizeof(MinicType) * src->temporary_count);
-    memcpy(out->labels, src->labels, sizeof(TacLabel) * src->label_count);
+    if (src->instruction_count > 0)
+        memcpy(out->instructions, src->instructions,
+               sizeof(TacInstruction) * src->instruction_count);
+    if (src->variable_count > 0)
+        memcpy(out->variables, src->variables, sizeof(TacVariable) * src->variable_count);
+    if (src->temporary_count > 0)
+        memcpy(out->temporary_types, src->temporary_types,
+               sizeof(MinicType) * src->temporary_count);
+    if (src->label_count > 0)
+        memcpy(out->labels, src->labels, sizeof(TacLabel) * src->label_count);
     out->instruction_count = src->instruction_count;
-    out->instruction_capacity = src->instruction_count;
+    out->instruction_capacity = src->instruction_count ? src->instruction_count : 1;
     out->variable_count = src->variable_count;
     out->temporary_count = src->temporary_count;
     out->label_count = src->label_count;
@@ -259,14 +285,14 @@ static TacOperand gen_new_label(TacGenerator *gen, SourceSpan span) {
 
 /* 节点绑定的符号（语义阶段标注 node_symbols）。 */
 static SymbolId gen_node_symbol(const TacGenerator *gen, const AstNode *node) {
-    if (!gen->semantic || node->id == 0 || node->id > gen->semantic->node_count)
+    if (!gen->semantic || node->id == 0 || node->id >= gen->semantic->node_count)
         return 0;
     return gen->semantic->node_symbols[node->id];
 }
 
 /* 表达式的推导类型（语义阶段标注 node_types）。 */
 static MinicType gen_node_type(const TacGenerator *gen, const AstNode *node) {
-    if (!gen->semantic || node->id == 0 || node->id > gen->semantic->node_count)
+    if (!gen->semantic || node->id == 0 || node->id >= gen->semantic->node_count)
         return MINIC_TYPE_INVALID;
     return gen->semantic->node_types[node->id];
 }
@@ -368,6 +394,26 @@ static TacOperand gen_translate_expr(TacGenerator *gen, const AstNode *node) {
                  lhs, rhs, TAC_NO_OPERAND, result, node->span);
         return result;
     }
+    case AST_READ_BYTE: {
+        /* 结果类型由语义标注（int），读入的取值范围由虚拟机检查 */
+        TacOperand result = gen_new_temp(gen, gen_node_type(gen, node), node->span);
+        gen_emit(gen, TAC_INSN_READ_BYTE, 0,
+                 TAC_NO_OPERAND, TAC_NO_OPERAND, TAC_NO_OPERAND,
+                 result, node->span);
+        return result;
+    }
+    case AST_LOAD: {
+        const AstLoad *load = (const AstLoad *)node;
+        TacOperand address = gen_translate_expr(gen, load->address);
+        TacOperand result;
+        if (gen->failed)
+            return TAC_NO_OPERAND;
+        result = gen_new_temp(gen, gen_node_type(gen, node), node->span);
+        gen_emit(gen, TAC_INSN_LOAD_MEM, 0,
+                 address, TAC_NO_OPERAND, TAC_NO_OPERAND,
+                 result, node->span);
+        return result;
+    }
     default:
         gen_fail(gen, node->span, "内部错误：表达式节点类型非法");
         return TAC_NO_OPERAND;
@@ -389,6 +435,50 @@ static void gen_translate_stmt(TacGenerator *gen, const AstNode *node) {
         break;
     case AST_EMPTY:
         break;
+    case AST_WRITE_BYTE: {
+        const AstWriteByte *write_byte = (const AstWriteByte *)node;
+        TacOperand value = gen_translate_expr(gen, write_byte->value);
+        if (gen->failed)
+            return;
+        gen_emit(gen, TAC_INSN_WRITE_BYTE, 0,
+                 value, TAC_NO_OPERAND, TAC_NO_OPERAND,
+                 TAC_NO_OPERAND, node->span);
+        break;
+    }
+    case AST_STORE: {
+        const AstStore *store = (const AstStore *)node;
+        TacOperand address = gen_translate_expr(gen, store->address);
+        TacOperand value;
+        if (gen->failed)
+            return;
+        value = gen_translate_expr(gen, store->value);
+        if (gen->failed)
+            return;
+        gen_emit(gen, TAC_INSN_STORE_MEM, 0,
+                 address, value, TAC_NO_OPERAND,
+                 TAC_NO_OPERAND, node->span);
+        break;
+    }
+    case AST_PRINT_INT: {
+        const AstPrintInt *print_int = (const AstPrintInt *)node;
+        TacOperand value = gen_translate_expr(gen, print_int->value);
+        if (gen->failed)
+            return;
+        gen_emit(gen, TAC_INSN_PRINT_INT, 0,
+                 value, TAC_NO_OPERAND, TAC_NO_OPERAND,
+                 TAC_NO_OPERAND, node->span);
+        break;
+    }
+    case AST_PRINT_BOOL: {
+        const AstPrintBool *print_bool = (const AstPrintBool *)node;
+        TacOperand value = gen_translate_expr(gen, print_bool->value);
+        if (gen->failed)
+            return;
+        gen_emit(gen, TAC_INSN_PRINT_BOOL, 0,
+                 value, TAC_NO_OPERAND, TAC_NO_OPERAND,
+                 TAC_NO_OPERAND, node->span);
+        break;
+    }
     case AST_DECLARATION: {
         const AstDeclaration *decl = (const AstDeclaration *)node;
         const Symbol *symbol = gen_symbol(gen, gen_node_symbol(gen, node));
@@ -572,6 +662,12 @@ bool tac_validate(const TacProgram *program, DiagnosticList *diagnostics) {
     bool ok = true;
     bool *label_defined = calloc(program->label_count ? program->label_count : 1,
                                  sizeof(bool));
+    if (!label_defined) {
+        if (diagnostics)
+            diag_report(diagnostics, DIAG_IR, tac_zero_span(),
+                        "内部错误：TAC 合法性检查内存分配失败");
+        return false;
+    }
 
     for (size_t i = 0; i < program->instruction_count; i++) {
         const TacInstruction *insn = &program->instructions[i];
@@ -616,7 +712,7 @@ bool tac_validate(const TacProgram *program, DiagnosticList *diagnostics) {
                     ok = validate_fail(diagnostics, insn, "IR 错误：算术运算必须是 int");
                     continue;
                 }
-            } else if (insn->operator <= TAC_OP_NE) {
+            } else if (insn->operator <= TAC_OP_GE) {
                 if (t1 != MINIC_TYPE_INT || t2 != MINIC_TYPE_INT ||
                     t3 != MINIC_TYPE_BOOL) {
                     ok = validate_fail(diagnostics, insn,
@@ -682,6 +778,71 @@ bool tac_validate(const TacProgram *program, DiagnosticList *diagnostics) {
                 continue;
             }
             label_defined[insn->op1.as.index] = true;
+            break;
+        case TAC_INSN_READ_BYTE:
+            if (insn->result.kind != TAC_OPERAND_VARIABLE &&
+                insn->result.kind != TAC_OPERAND_TEMPORARY) {
+                ok = validate_fail(diagnostics, insn,
+                                   "IR 错误：ReadByte 结果必须是变量或临时变量");
+                continue;
+            }
+            if (!operand_type_of(program, &insn->result, &t1) ||
+                t1 != MINIC_TYPE_INT) {
+                ok = validate_fail(diagnostics, insn, "IR 错误：ReadByte 结果必须是 int");
+                continue;
+            }
+            break;
+        case TAC_INSN_WRITE_BYTE:
+            if (!operand_type_of(program, &insn->op1, &t1) ||
+                t1 != MINIC_TYPE_INT) {
+                ok = validate_fail(diagnostics, insn,
+                                   "IR 错误：WriteByte 参数必须是 int");
+                continue;
+            }
+            break;
+        case TAC_INSN_LOAD_MEM:
+            if (!operand_type_of(program, &insn->op1, &t1) ||
+                t1 != MINIC_TYPE_INT) {
+                ok = validate_fail(diagnostics, insn,
+                                   "IR 错误：LoadMem 地址必须是 int");
+                continue;
+            }
+            if (insn->result.kind != TAC_OPERAND_VARIABLE &&
+                insn->result.kind != TAC_OPERAND_TEMPORARY) {
+                ok = validate_fail(diagnostics, insn,
+                                   "IR 错误：LoadMem 结果必须是变量或临时变量");
+                continue;
+            }
+            if (!operand_type_of(program, &insn->result, &t2) ||
+                t2 != MINIC_TYPE_INT) {
+                ok = validate_fail(diagnostics, insn, "IR 错误：LoadMem 结果必须是 int");
+                continue;
+            }
+            break;
+        case TAC_INSN_STORE_MEM:
+            if (!operand_type_of(program, &insn->op1, &t1) ||
+                !operand_type_of(program, &insn->op2, &t2) ||
+                t1 != MINIC_TYPE_INT || t2 != MINIC_TYPE_INT) {
+                ok = validate_fail(diagnostics, insn,
+                                   "IR 错误：StoreMem 地址与值必须是 int");
+                continue;
+            }
+            break;
+        case TAC_INSN_PRINT_INT:
+            if (!operand_type_of(program, &insn->op1, &t1) ||
+                t1 != MINIC_TYPE_INT) {
+                ok = validate_fail(diagnostics, insn,
+                                   "IR 错误：PrintInt 参数必须是 int");
+                continue;
+            }
+            break;
+        case TAC_INSN_PRINT_BOOL:
+            if (!operand_type_of(program, &insn->op1, &t1) ||
+                t1 != MINIC_TYPE_BOOL) {
+                ok = validate_fail(diagnostics, insn,
+                                   "IR 错误：PrintBool 参数必须是 bool");
+                continue;
+            }
             break;
         default:
             break;

@@ -1,0 +1,4 @@
+*.sh text eol=lf
+tests/backend/asm/*.asm text eol=lf
+tests/backend/expected/*.asm text eol=lf
+tests/backend/expected/*.json text eol=lf

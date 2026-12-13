@@ -167,6 +167,19 @@ static void test_crlf_and_mixed_whitespace(void) {
     lex_result_free(&r);
 }
 
+static void test_illegal_word_number_followed_by_identifier(void) {
+    LexResult r = lex_string("int x = 123abc;");
+    CHECK(!r.lex_ok);
+    CHECK(test_diag_count(&r.diags, DIAG_LEXER) == 1);
+    CHECK_SPAN(r.diags.data[0].span, 1, 9, 8, 6);
+    CHECK(strstr(r.diags.data[0].message, "123abc") != NULL);
+    /* 非法单词被整体跳过，后续分号与 EOF 保持完整 */
+    CHECK(r.tokens.count == 5);
+    CHECK(r.tokens.tokens[3].kind == TOK_SEMICOLON);
+    CHECK(r.tokens.tokens[4].kind == TOK_EOF);
+    lex_result_free(&r);
+}
+
 static void test_token_kind_names(void) {
     CHECK_STREQ(token_kind_name(TOK_INT), "INT");
     CHECK_STREQ(token_kind_name(TOK_IDENTIFIER), "IDENTIFIER");
@@ -186,4 +199,5 @@ REGISTER_TEST(test_unterminated_block_comment)
 REGISTER_TEST(test_integer_out_of_range)
 REGISTER_TEST(test_non_ascii_identifier_char_is_error)
 REGISTER_TEST(test_crlf_and_mixed_whitespace)
+REGISTER_TEST(test_illegal_word_number_followed_by_identifier)
 REGISTER_TEST(test_token_kind_names)

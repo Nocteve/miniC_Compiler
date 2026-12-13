@@ -107,6 +107,30 @@ AstNode *ir_while(AstNode *cond, AstNode *body) {
     return (AstNode *)ast_while_new(ctx(), cond, body, ir_span());
 }
 
+AstNode *ir_read_byte(void) {
+    return (AstNode *)ast_read_byte_new(ctx(), ir_span());
+}
+
+AstNode *ir_load(AstNode *address) {
+    return (AstNode *)ast_load_new(ctx(), address, ir_span());
+}
+
+AstNode *ir_write_byte(AstNode *value) {
+    return (AstNode *)ast_write_byte_new(ctx(), value, ir_span());
+}
+
+AstNode *ir_store(AstNode *address, AstNode *value) {
+    return (AstNode *)ast_store_new(ctx(), address, value, ir_span());
+}
+
+AstNode *ir_print_int(AstNode *value) {
+    return (AstNode *)ast_print_int_new(ctx(), value, ir_span());
+}
+
+AstNode *ir_print_bool(AstNode *value) {
+    return (AstNode *)ast_print_bool_new(ctx(), value, ir_span());
+}
+
 AstNode *ir_block(AstNode **items, size_t count) {
     return (AstNode *)ast_block_new(ctx(), items, count, ir_span());
 }
@@ -304,6 +328,19 @@ bool ir_optimize_and_check(const TacProgram *input, TacProgram **out_optimized,
 
 /* ---------------- TAC 参考解释器 ---------------- */
 
+/* read_byte 的脚本化输入；NULL 表示立即返回 EOF（-1）。 */
+static const int32_t *ir_input_values = NULL;
+static size_t ir_input_count = 0;
+
+void ir_set_input(const int32_t *values, size_t count) {
+    ir_input_values = values;
+    ir_input_count = count;
+}
+
+/* 解释器内存：按 32 位字编址，每次执行前清零。 */
+#define IR_MEM_WORDS 4096
+static int32_t ir_memory[IR_MEM_WORDS];
+
 static bool value_slot(const TacProgram *tac, const TacOperand *operand,
                        size_t *out_slot) {
     if (operand->kind == TAC_OPERAND_TEMPORARY) {
@@ -317,6 +354,20 @@ static bool value_slot(const TacProgram *tac, const TacOperand *operand,
     return false;
 }
 
+static bool ir_output_push(int32_t **outputs, size_t *count, size_t *capacity,
+                           int32_t value) {
+    if (*count == *capacity) {
+        size_t new_cap = *capacity == 0 ? 16 : *capacity * 2;
+        int32_t *grown = realloc(*outputs, new_cap * sizeof(int32_t));
+        if (!grown)
+            return false;
+        *outputs = grown;
+        *capacity = new_cap;
+    }
+    (*outputs)[(*count)++] = value;
+    return true;
+}
+
 IrExecResult ir_execute(const TacProgram *program, int64_t max_steps) {
     IrExecResult result;
     memset(&result, 0, sizeof(result));
@@ -325,6 +376,12 @@ IrExecResult ir_execute(const TacProgram *program, int64_t max_steps) {
                                sizeof(int32_t));
     size_t slots = program->variable_count + program->temporary_count;
     int32_t *values = calloc(slots ? slots : 1, sizeof(int32_t));
+    memset(ir_memory, 0, sizeof(ir_memory));
+    size_t input_pos = 0;
+
+    /* 输出序列（WriteByte/PrintInt 的值、PrintBool 的 0/1） */
+    int32_t *outputs = NULL;
+    size_t output_count = 0, output_capacity = 0;
 
     /* 标号 -> 指令下标 */
     size_t *label_target = malloc((program->label_count ? program->label_count : 1) *
@@ -374,9 +431,13 @@ IrExecResult ir_execute(const TacProgram *program, int64_t max_steps) {
             break;
         case TAC_INSN_BINARY:
             slot_ok = value_slot(program, &insn->op1, &slot);
-            lhs = slot_ok ? values[slot] : insn->op1.as.int_value;
+            lhs = slot_ok ? values[slot]
+                          : (insn->op1.kind == TAC_OPERAND_CONST_BOOL
+                                 ? (int32_t)insn->op1.as.bool_value : insn->op1.as.int_value);
             slot_ok = value_slot(program, &insn->op2, &slot);
-            rhs = slot_ok ? values[slot] : insn->op2.as.int_value;
+            rhs = slot_ok ? values[slot]
+                          : (insn->op2.kind == TAC_OPERAND_CONST_BOOL
+                                 ? (int32_t)insn->op2.as.bool_value : insn->op2.as.int_value);
             switch (insn->operator) {
             case TAC_OP_ADD: wide = (int64_t)lhs + rhs; goto check_range;
             case TAC_OP_SUB: wide = (int64_t)lhs - rhs; goto check_range;
@@ -419,7 +480,9 @@ IrExecResult ir_execute(const TacProgram *program, int64_t max_steps) {
             break;
         case TAC_INSN_UNARY:
             slot_ok = value_slot(program, &insn->op1, &slot);
-            lhs = slot_ok ? values[slot] : insn->op1.as.int_value;
+            lhs = slot_ok ? values[slot]
+                          : (insn->op1.kind == TAC_OPERAND_CONST_BOOL
+                                 ? (int32_t)insn->op1.as.bool_value : insn->op1.as.int_value);
             if (insn->operator == TAC_UNOP_NEG) {
                 if (lhs == INT32_MIN) {
                     result.ok = false;
@@ -436,6 +499,82 @@ IrExecResult ir_execute(const TacProgram *program, int64_t max_steps) {
             if (slot_ok)
                 values[slot] = out;
             break;
+        case TAC_INSN_READ_BYTE: {
+            int32_t byte =
+                input_pos < ir_input_count ? ir_input_values[input_pos++] : -1;
+            slot_ok = value_slot(program, &insn->result, &slot);
+            if (slot_ok)
+                values[slot] = byte;
+            break;
+        }
+        case TAC_INSN_WRITE_BYTE: {
+            slot_ok = value_slot(program, &insn->op1, &slot);
+            out = slot_ok ? values[slot]
+                          : (insn->op1.kind == TAC_OPERAND_CONST_BOOL
+                                 ? insn->op1.as.bool_value : insn->op1.as.int_value);
+            if (!ir_output_push(&outputs, &output_count, &output_capacity, out)) {
+                result.ok = false;
+                result.error_kind = "out-of-memory";
+                break;
+            }
+            break;
+        }
+        case TAC_INSN_LOAD_MEM: {
+            slot_ok = value_slot(program, &insn->op1, &slot);
+            lhs = slot_ok ? values[slot] : insn->op1.as.int_value;
+            if (lhs < 0 || lhs >= IR_MEM_WORDS) {
+                result.ok = false;
+                result.error_kind = "bad-address";
+                result.error_line = insn->span.line;
+                result.error_column = insn->span.column;
+                break;
+            }
+            out = ir_memory[lhs];
+            slot_ok = value_slot(program, &insn->result, &slot);
+            if (slot_ok)
+                values[slot] = out;
+            break;
+        }
+        case TAC_INSN_STORE_MEM: {
+            slot_ok = value_slot(program, &insn->op1, &slot);
+            lhs = slot_ok ? values[slot] : insn->op1.as.int_value;
+            slot_ok = value_slot(program, &insn->op2, &slot);
+            rhs = slot_ok ? values[slot] : insn->op2.as.int_value;
+            if (lhs < 0 || lhs >= IR_MEM_WORDS) {
+                result.ok = false;
+                result.error_kind = "bad-address";
+                result.error_line = insn->span.line;
+                result.error_column = insn->span.column;
+                break;
+            }
+            ir_memory[lhs] = rhs;
+            break;
+        }
+        case TAC_INSN_PRINT_INT: {
+            slot_ok = value_slot(program, &insn->op1, &slot);
+            out = slot_ok ? values[slot]
+                          : (insn->op1.kind == TAC_OPERAND_CONST_BOOL
+                                 ? insn->op1.as.bool_value : insn->op1.as.int_value);
+            if (!ir_output_push(&outputs, &output_count, &output_capacity, out)) {
+                result.ok = false;
+                result.error_kind = "out-of-memory";
+                break;
+            }
+            break;
+        }
+        case TAC_INSN_PRINT_BOOL: {
+            slot_ok = value_slot(program, &insn->op1, &slot);
+            out = slot_ok ? values[slot]
+                          : (insn->op1.kind == TAC_OPERAND_CONST_BOOL
+                                 ? insn->op1.as.bool_value : insn->op1.as.int_value);
+            if (!ir_output_push(&outputs, &output_count, &output_capacity,
+                                out != 0)) {
+                result.ok = false;
+                result.error_kind = "out-of-memory";
+                break;
+            }
+            break;
+        }
         case TAC_INSN_CJMP: {
             slot_ok = value_slot(program, &insn->op1, &slot);
             int32_t cond = slot_ok ? values[slot] : insn->op1.as.bool_value;
@@ -455,6 +594,8 @@ IrExecResult ir_execute(const TacProgram *program, int64_t max_steps) {
     }
 
     result.steps = steps;
+    result.output_values = outputs;
+    result.output_count = output_count;
     if (result.ok) {
         for (size_t i = 0; i < program->variable_count; i++)
             result.var_values[i] = values[i];
@@ -467,6 +608,9 @@ IrExecResult ir_execute(const TacProgram *program, int64_t max_steps) {
 void ir_exec_result_free(IrExecResult *result) {
     free(result->var_values);
     result->var_values = NULL;
+    free(result->output_values);
+    result->output_values = NULL;
+    result->output_count = 0;
 }
 
 bool ir_exec_equal(const IrExecResult *a, const IrExecResult *b,
@@ -480,6 +624,12 @@ bool ir_exec_equal(const IrExecResult *a, const IrExecResult *b,
         if (a->error_line != b->error_line || a->error_column != b->error_column)
             return false;
         return true;
+    }
+    if (a->output_count != b->output_count)
+        return false;
+    for (size_t i = 0; i < a->output_count; i++) {
+        if (a->output_values[i] != b->output_values[i])
+            return false;
     }
     for (size_t i = 0; i < program->variable_count; i++) {
         if (a->var_values[i] != b->var_values[i])

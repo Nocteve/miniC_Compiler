@@ -232,6 +232,7 @@ pub fn trace_jsonl(trace: &[TraceEvent]) -> String {
             "opcode": event.opcode,
             "register": event.written_register.map(|number| format!("r{number}")),
             "variable": event.written_variable,
+            "memory": event.written_memory,
             "value": event.value,
         });
         output.push_str(&line.to_string());
@@ -244,7 +245,7 @@ pub fn trace_jsonl(trace: &[TraceEvent]) -> String {
 mod tests {
     use super::*;
     use crate::assembly::parse_assembly;
-    use crate::machine::{execute, ExecOptions};
+    use crate::machine::{execute, ExecOptions, Status};
 
     fn run(source: &str, map_json: Option<&str>, all_variables: bool) -> Value {
         let asm = parse_assembly(source).expect("load failed");
@@ -374,5 +375,53 @@ mod tests {
     #[test]
     fn invalid_map_json_is_treated_as_missing() {
         assert!(parse_map("{ not json").is_none());
+    }
+
+    #[test]
+    fn memory_error_uses_source_location_from_map() {
+        let asm =
+            ".target cminus-reg-v1\n.int v1\nmain:\n    movn -1, r1\n    mload r1, r2\n    halt\n";
+        let map = r#"{
+            "source": "mem.mc",
+            "instructions": [
+                {"asm_index": 1, "tac_id": 1, "line": 2, "column": 5},
+                {"asm_index": 2, "tac_id": 2, "line": 3, "column": 9}
+            ],
+            "variables": [{"ir_name": "v1", "name": "a", "type": "int", "main_outer": true}]
+        }"#;
+        let result = run(asm, Some(map), false);
+        assert_eq!(result["status"], "runtime-error");
+        assert_eq!(result["exit_code"], 1);
+        let error = &result["error"];
+        assert_eq!(error["category"], "runtime");
+        assert_eq!(error["kind"], "negative-address");
+        assert_eq!(error["location"]["file"], "mem.mc");
+        assert_eq!(error["location"]["line"], 3);
+        assert_eq!(error["location"]["column"], 9);
+        assert_eq!(error["steps"], 2);
+    }
+
+    #[test]
+    fn trace_jsonl_records_memory_writes() {
+        let asm = parse_assembly(
+            ".target cminus-reg-v1\nmain:\n    movn 3, r1\n    mstore r1, r1\n    halt\n",
+        )
+        .expect("load failed");
+        let outcome = execute(
+            &asm,
+            ExecOptions {
+                collect_trace: true,
+                ..ExecOptions::default()
+            },
+        );
+        assert_eq!(outcome.status, Status::Ok);
+        let text = trace_jsonl(&outcome.trace);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3);
+        let parsed: Value = serde_json::from_str(lines[1]).expect("valid jsonl");
+        assert_eq!(parsed["opcode"], "mstore");
+        assert_eq!(parsed["memory"], 3);
+        assert_eq!(parsed["register"], Value::Null);
+        assert_eq!(parsed["value"], 3);
     }
 }

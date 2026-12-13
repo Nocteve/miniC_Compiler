@@ -146,6 +146,59 @@ static AstEmpty *make_empty(Compilation *c, uint64_t id, uint32_t line, uint32_t
     return (AstEmpty *)new_node(c, sizeof(AstEmpty), AST_EMPTY, id, line, column);
 }
 
+static AstReadByte *make_read_byte(Compilation *c, uint64_t id, uint32_t line,
+                                   uint32_t column)
+{
+    return (AstReadByte *)new_node(c, sizeof(AstReadByte), AST_READ_BYTE,
+                                   id, line, column);
+}
+
+static AstLoad *make_load(Compilation *c, uint64_t id, uint32_t line,
+                          uint32_t column, AstNode *address)
+{
+    AstLoad *load = (AstLoad *)new_node(c, sizeof(AstLoad), AST_LOAD,
+                                        id, line, column);
+    load->address = address;
+    return load;
+}
+
+static AstWriteByte *make_write_byte(Compilation *c, uint64_t id, uint32_t line,
+                                     uint32_t column, AstNode *value)
+{
+    AstWriteByte *stmt = (AstWriteByte *)new_node(c, sizeof(AstWriteByte),
+                                                  AST_WRITE_BYTE, id, line, column);
+    stmt->value = value;
+    return stmt;
+}
+
+static AstStore *make_store(Compilation *c, uint64_t id, uint32_t line,
+                            uint32_t column, AstNode *address, AstNode *value)
+{
+    AstStore *stmt = (AstStore *)new_node(c, sizeof(AstStore), AST_STORE,
+                                          id, line, column);
+    stmt->address = address;
+    stmt->value = value;
+    return stmt;
+}
+
+static AstPrintInt *make_print_int(Compilation *c, uint64_t id, uint32_t line,
+                                   uint32_t column, AstNode *value)
+{
+    AstPrintInt *stmt = (AstPrintInt *)new_node(c, sizeof(AstPrintInt),
+                                                AST_PRINT_INT, id, line, column);
+    stmt->value = value;
+    return stmt;
+}
+
+static AstPrintBool *make_print_bool(Compilation *c, uint64_t id, uint32_t line,
+                                     uint32_t column, AstNode *value)
+{
+    AstPrintBool *stmt = (AstPrintBool *)new_node(c, sizeof(AstPrintBool),
+                                                  AST_PRINT_BOOL, id, line, column);
+    stmt->value = value;
+    return stmt;
+}
+
 /*
  * 规格 9.1 简化版程序：
  *   int main() {
@@ -221,7 +274,8 @@ static void test_valid_program_annotations(void)
     CHECK(s2->type == MINIC_TYPE_BOOL && s2->scope_id == 1 && s2->main_outer);
     CHECK(s3->type == MINIC_TYPE_INT && s3->scope_id == 2 && !s3->main_outer);
 
-    /* 作用域树：2 号作用域父节点为 1 号，3 号（if 分支块）父节点为 1 号 */
+    /* 作用域树：根块 2 号节点标注为 1 号作用域，2/3 号作用域父节点为 1 号 */
+    CHECK(SCOPE_OF(info, 2) == 1);
     CHECK(scope_get(info->symbols, 2)->parent == 1);
     CHECK(scope_get(info->symbols, 3)->parent == 1);
     CHECK(SCOPE_OF(info, 15) == 3); /* if 的 then 分支块引入 3 号作用域 */
@@ -508,6 +562,87 @@ static void test_init_self_reference_without_outer(void)
     compilation_destroy(c);
 }
 
+static void test_builtin_io_type_rules(void)
+{
+    /* 内建表达式与语句的类型标注和检查 */
+    Compilation *c = compilation_create("io.mc", "x");
+    DiagnosticList diags;
+    SemanticInfo *info = NULL;
+    AstNode *items[7];
+    AstProgram *program;
+
+    diag_list_init(&diags, c);
+    items[0] = (AstNode *)make_decl(c, 3, 2, 9, AST_TYPE_INT, "a",
+        (AstNode *)make_read_byte(c, 4, 2, 13));
+    items[1] = (AstNode *)make_decl(c, 5, 3, 9, AST_TYPE_INT, "addr",
+        (AstNode *)make_int(c, 6, 3, 15, 1));
+    items[2] = (AstNode *)make_write_byte(c, 7, 4, 5,
+        (AstNode *)make_varref(c, 8, 4, 16, "a"));
+    items[3] = (AstNode *)make_store(c, 9, 5, 5,
+        (AstNode *)make_varref(c, 10, 5, 12, "addr"),
+        (AstNode *)make_varref(c, 11, 5, 18, "a"));
+    items[4] = (AstNode *)make_assign(c, 12, 6, 5, "a",
+        (AstNode *)make_load(c, 13, 6, 9,
+                             (AstNode *)make_varref(c, 14, 6, 14, "addr")));
+    items[5] = (AstNode *)make_print_int(c, 15, 7, 5,
+        (AstNode *)make_varref(c, 16, 7, 12, "a"));
+    items[6] = (AstNode *)make_print_bool(c, 17, 8, 5,
+        (AstNode *)make_binary(c, 18, 8, 12, AST_BIN_GT,
+                               (AstNode *)make_varref(c, 19, 8, 12, "a"),
+                               (AstNode *)make_int(c, 20, 8, 16, 0)));
+    program = make_program(c, 1, make_block(c, 2, 1, items, 7));
+
+    CHECK(semantic_analyze(program, &info, &diags));
+    CHECK(diag_count(&diags) == 0);
+    CHECK(TYPE_OF(info, 4) == MINIC_TYPE_INT);   /* read_byte() */
+    CHECK(TYPE_OF(info, 13) == MINIC_TYPE_INT);  /* load(...) */
+    CHECK(SCOPE_OF(info, 7) == 1);               /* 语句标注作用域 */
+    compilation_destroy(c);
+}
+
+static void test_builtin_io_type_errors(void)
+{
+    /* 内建的参数类型错误各产生一条诊断 */
+    Compilation *c = compilation_create("ioerr.mc", "x");
+    DiagnosticList diags;
+    SemanticInfo *info = NULL;
+    AstNode *items[8];
+    AstProgram *program;
+
+    diag_list_init(&diags, c);
+    items[0] = (AstNode *)make_decl(c, 3, 2, 9, AST_TYPE_INT, "a",
+        (AstNode *)make_int(c, 4, 2, 13, 1));
+    items[1] = (AstNode *)make_decl(c, 5, 3, 9, AST_TYPE_BOOL, "b",
+        (AstNode *)make_bool_lit(c, 6, 3, 15, true));
+    items[2] = (AstNode *)make_write_byte(c, 7, 4, 5,
+        (AstNode *)make_varref(c, 8, 4, 16, "b"));
+    items[3] = (AstNode *)make_store(c, 9, 5, 5,
+        (AstNode *)make_varref(c, 10, 5, 12, "b"),
+        (AstNode *)make_int(c, 11, 5, 15, 1));
+    items[4] = (AstNode *)make_store(c, 12, 6, 5,
+        (AstNode *)make_int(c, 13, 6, 12, 0),
+        (AstNode *)make_varref(c, 14, 6, 15, "b"));
+    items[5] = (AstNode *)make_print_int(c, 15, 7, 5,
+        (AstNode *)make_varref(c, 16, 7, 12, "b"));
+    items[6] = (AstNode *)make_print_bool(c, 17, 8, 5,
+        (AstNode *)make_varref(c, 18, 8, 12, "a"));
+    items[7] = (AstNode *)make_decl(c, 19, 9, 9, AST_TYPE_INT, "d",
+        (AstNode *)make_load(c, 20, 9, 13,
+                             (AstNode *)make_varref(c, 21, 9, 18, "b")));
+    program = make_program(c, 1, make_block(c, 2, 1, items, 8));
+
+    CHECK(!semantic_analyze(program, &info, &diags));
+    CHECK(diag_count(&diags) == 6);
+    CHECK_CONTAINS(diags.data[0].message, "write_byte 的参数必须是 int 类型");
+    CHECK_CONTAINS(diags.data[1].message, "store 的地址必须是 int 类型");
+    CHECK_CONTAINS(diags.data[2].message, "store 的值必须是 int 类型");
+    CHECK_CONTAINS(diags.data[3].message, "printi 的参数必须是 int 类型");
+    CHECK_CONTAINS(diags.data[4].message, "printb 的参数必须是 bool 类型");
+    CHECK_CONTAINS(diags.data[5].message, "load 的地址必须是 int 类型");
+    CHECK(diags.data[5].span.line == 9);
+    compilation_destroy(c);
+}
+
 static void test_nested_scope_chain_lookup(void)
 {
     /* 三层作用域：从内向外穿透两层查找 */
@@ -537,6 +672,30 @@ static void test_nested_scope_chain_lookup(void)
     compilation_destroy(c);
 }
 
+static void test_semantic_error_exports_partial_symbols(void)
+{
+    Compilation *c = compilation_create("partial.mc", "x");
+    DiagnosticList diags;
+    SemanticInfo *info = NULL;
+    SymbolTable *symbols = NULL;
+    AstNode *items[2];
+    AstProgram *program;
+
+    diag_list_init(&diags, c);
+    items[0] = (AstNode *)make_decl(c, 3, 2, 9, AST_TYPE_INT, "a",
+                                    (AstNode *)make_int(c, 4, 2, 13, 1));
+    items[1] = (AstNode *)make_decl(c, 5, 3, 9, AST_TYPE_BOOL, "flag",
+                                    (AstNode *)make_int(c, 6, 3, 17, 2));
+    program = make_program(c, 1, make_block(c, 2, 1, items, 2));
+
+    CHECK(!semantic_analyze_with_symbols(program, &info, &symbols, &diags));
+    CHECK(info == NULL);
+    CHECK(symbols != NULL);
+    CHECK(symbol_count(symbols) == 2);
+    CHECK(diag_count(&diags) == 1);
+    compilation_destroy(c);
+}
+
 void suite_semantic(void)
 {
     test_valid_program_annotations();
@@ -550,4 +709,7 @@ void suite_semantic(void)
     test_init_binds_outer_scope();
     test_init_self_reference_without_outer();
     test_nested_scope_chain_lookup();
+    test_semantic_error_exports_partial_symbols();
+    test_builtin_io_type_rules();
+    test_builtin_io_type_errors();
 }

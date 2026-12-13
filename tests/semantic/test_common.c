@@ -92,6 +92,20 @@ static void test_dynamic_array_growth(void)
     compilation_destroy(c);
 }
 
+static void test_large_allocation_includes_alignment_padding(void)
+{
+    Compilation *c = compilation_create("large.mc", "x");
+    unsigned char *p = (unsigned char *)compilation_alloc(c, 100000);
+    size_t i;
+
+    CHECK(p != NULL);
+    for (i = 0; i < 100000; ++i) {
+        p[i] = (unsigned char)(i & 0xFF);
+    }
+    CHECK(p[0] == 0 && p[99999] == 159);
+    compilation_destroy(c);
+}
+
 void suite_common(void)
 {
     test_compilation_source();
@@ -100,4 +114,5 @@ void suite_common(void)
     test_strdup_strndup();
     test_sprintf();
     test_dynamic_array_growth();
+    test_large_allocation_includes_alignment_padding();
 }

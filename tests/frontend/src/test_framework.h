@@ -29,6 +29,20 @@ extern TestEntry g_tests[TEST_MAX];
 extern int g_test_count;
 extern const char *g_current_test;
 
+#ifdef _MSC_VER
+#pragma section(".CRT$XCU", read)
+#define REGISTER_TEST(test_fn)                                               \
+    static void register_##test_fn(void) {                                   \
+        if (g_test_count < TEST_MAX) {                                       \
+            g_tests[g_test_count].name = #test_fn;                           \
+            g_tests[g_test_count].fn = test_fn;                              \
+            g_test_count++;                                                  \
+        }                                                                    \
+    }                                                                        \
+    __declspec(allocate(".CRT$XCU"))                                         \
+    static void (__cdecl * const register_##test_fn##_entry)(void) =          \
+        register_##test_fn;
+#else
 #define REGISTER_TEST(test_fn)                                               \
     static void register_##test_fn(void) __attribute__((constructor));       \
     static void register_##test_fn(void) {                                   \
@@ -38,6 +52,7 @@ extern const char *g_current_test;
             g_test_count++;                                                  \
         }                                                                    \
     }
+#endif
 
 #define CHECK(cond)                                                          \
     do {                                                                     \

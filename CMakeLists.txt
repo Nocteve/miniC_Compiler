@@ -6,6 +6,10 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 add_library(minic_core
     compiler/src/common.c
     compiler/src/diagnostic.c
@@ -39,10 +43,10 @@ add_custom_target(rust_binaries ALL
     COMMAND "${CARGO_EXECUTABLE}" build --manifest-path "${CMAKE_SOURCE_DIR}/vm/Cargo.toml" --target-dir "${CARGO_TARGET_DIR}"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CARGO_TARGET_DIR}/debug/minivm${CMAKE_EXECUTABLE_SUFFIX}"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/minivm${CMAKE_EXECUTABLE_SUFFIX}"
+        "$<TARGET_FILE_DIR:minicc>/minivm${CMAKE_EXECUTABLE_SUFFIX}"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CARGO_TARGET_DIR}/debug/minic${CMAKE_EXECUTABLE_SUFFIX}"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/minic${CMAKE_EXECUTABLE_SUFFIX}"
+        "$<TARGET_FILE_DIR:minicc>/minic${CMAKE_EXECUTABLE_SUFFIX}"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/vm"
     COMMENT "Building Rust virtual machine and driver"
 )

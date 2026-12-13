@@ -20,14 +20,15 @@ MiniC 源程序
 - `if`、`if-else`、`while` 和嵌套作用域；
 - 严格类型检查、未声明及重复声明检查；
 - `&&`、`||` 短路求值；
-- 七类 TAC、基本块和控制流图；
+- `read_byte/write_byte` 控制台字节 I/O，`printi/printb` 调试输出；
+- `load/store` 整数地址访存和可配置线性内存；
+- 七类基础 TAC、基本块和控制流图；
 - 常量折叠、跨基本块常量传播、分支化简、不可达代码和死亡临时变量消除；
 - 基于课件 `C--Reg` 的寄存器目标代码；
+- `bootstrap/minic.mc`：使用 MiniC 实现的编译器，支持虚拟机内多阶段编译；
 - Rust 虚拟机、32 位整数溢出和除零检查、执行轨迹及步数保护；
 - AST/CFG 的 SVG 图，以及带流水线导航、统计摘要、变量表格、折叠代码区和优化对比的离线 `report.html`；
 - 词法、语法、语义、目标代码和运行时错误诊断。
-
-当前语言规格不包含函数、数组和 `return`。
 
 ## 环境要求
 
@@ -109,9 +110,27 @@ cmake --build build -j4
 常用虚拟机参数：
 
 - `--max-steps N`：修改最大执行步数；
+- `--memory-words N`：修改线性 `int32` 内存容量，默认 1,048,576 个单元；
 - `--all-variables`：输出非 `main` 最外层作用域变量；
 - `--output FILE`：保存结果 JSON；
 - `--trace FILE`：保存 JSONL 执行轨迹。
+
+## 字节 I/O 与地址内存
+
+```c
+int ch = read_byte();
+while (ch >= 0) {
+    store(ch, ch);
+    write_byte(load(ch));
+    ch = read_byte();
+}
+```
+
+内存地址从 0 开始按 32 位字编号，默认初始化为 0，越界访问和非法输出字节会报告运行时错误。目标程序使用标准输出产生数据时，通过 `--output FILE` 将虚拟机结果 JSON 写到单独文件：
+
+```bash
+./build/bin/minivm.exe program.asm --output result.json < input.txt > output.txt
+```
 
 ## 结果文件
 
@@ -143,14 +162,27 @@ ctest --test-dir build --output-on-failure
 cargo test --manifest-path vm/Cargo.toml
 ```
 
+MiniC 版编译器的阶段产物与示例验证（共 23 项检查，包含 `stage2 == stage3`）：
+
+```bash
+python tests/integration/run_bootstrap.py \
+  --minicc build/bin/minicc.exe \
+  --minivm build/bin/minivm.exe \
+  --source-root . \
+  --output-root build/bootstrap
+```
+
+在其他平台将上述可执行文件路径替换为 `build/bin/minicc` 和 `build/bin/minivm`。
+
 测试包括：
 
-- 前端 38 个测试、358 项检查；
-- 公共基础设施和语义分析 2411 项检查；
-- TAC、CFG、优化 252 项检查；
-- Rust 虚拟机 42 个测试；
-- 后端 19 个测试，其中 C 代码生成包含 82 项断言；
-- 端到端集成测试：三个正式示例、优化等价性、错误阶段、运行时源位置、结果文件、HTML/SVG 和重复编译确定性。
+- 前端 44 个测试、415 项检查；
+- 公共基础设施和语义分析 2433 项检查；
+- TAC、CFG、优化 340 项检查；
+- Rust 虚拟机 77 个测试；
+- 后端 21 个测试，其中 C 代码生成包含 134 项断言；
+- 端到端集成 662 项检查：三个正式示例、优化等价性、错误阶段、运行时源位置、结果文件、HTML/SVG 和重复编译确定性；
+- MinGW 与 MSVC 的根 CTest 均为 7/7，通过 `check_bootstrap` 目标可单独执行 MiniC 版编译器验证。
 
 ## 正式示例结果
 
@@ -174,6 +206,7 @@ cargo test --manifest-path vm/Cargo.toml
 ```text
 compiler/       C17 编译器主体
 vm/             Rust 虚拟机与统一驱动
+bootstrap/      MiniC 编写的编译器
 examples/       三个正式验收源程序
 tests/          单元、后端及端到端测试
 docs/           语言、IR、目标机、架构和验收设计

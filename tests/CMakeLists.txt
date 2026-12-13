@@ -28,4 +28,15 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(integration_tests PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     )
+
+    add_custom_target(check_bootstrap
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/integration/run_bootstrap.py"
+            --minicc "$<TARGET_FILE:minicc>"
+            --minivm "$<TARGET_FILE_DIR:minicc>/minivm${CMAKE_EXECUTABLE_SUFFIX}"
+            --source-root "${CMAKE_SOURCE_DIR}"
+            --output-root "${CMAKE_BINARY_DIR}/bootstrap"
+        DEPENDS minicc rust_binaries
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Verifying MiniC compiler stages and examples"
+    )
 endif()

@@ -52,7 +52,7 @@ class IntegrationSuite:
         if not condition:
             raise AssertionError(message)
 
-    def run(self, source, output_name, expected_code=0, no_opt=False):
+    def run(self, source, output_name, expected_code=0, no_opt=False, stdin_text=None):
         out = self.output / output_name
         if out.exists():
             shutil.rmtree(out)
@@ -70,7 +70,7 @@ class IntegrationSuite:
         ]
         if no_opt:
             command.append("--no-opt")
-        result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+        result = subprocess.run(command, cwd=self.root, input=stdin_text, capture_output=True, text=True, encoding="utf-8")
         self.check(
             result.returncode == expected_code,
             f"{source.name} 退出码 {result.returncode}，预期 {expected_code}\n{result.stdout}\n{result.stderr}",
@@ -117,6 +117,28 @@ class IntegrationSuite:
             self.check(opt_result[key] == raw_result[key], f"{source.name} 优化前后 {key} 不一致")
         return optimized
 
+    def io_memory(self):
+        source = self.root / "tests/integration/cases/io_memory.mc"
+        optimized, opt_process = self.run(source, "io-memory", stdin_text="ABC")
+        original, raw_process = self.run(source, "io-memory-noopt", no_opt=True, stdin_text="ABC")
+        self.check_artifacts(optimized)
+        expected = {
+            "first": 65,
+            "second": 66,
+            "third": 67,
+            "restored": 65,
+            "next": 67,
+            "empty": 0,
+            "eof": -1,
+        }
+        self.check(self.variables(optimized) == expected, f"字节 I/O 与内存变量结果错误: {self.variables(optimized)}")
+        self.check(self.variables(original) == expected, "未优化路径的字节 I/O 与内存结果不一致")
+        for process in [opt_process, raw_process]:
+            self.check(process.stdout.startswith("ACC132\ntrue\n"), f"目标程序标准输出错误: {process.stdout!r}")
+        opt_target_output = opt_process.stdout.split("minic: report written", 1)[0]
+        raw_target_output = raw_process.stdout.split("minic: report written", 1)[0]
+        self.check(opt_target_output == raw_target_output, "优化前后目标程序输入输出顺序不一致")
+
     def compile_error(self, filename, stage):
         source = self.root / "tests/integration/cases" / filename
         out, _ = self.run(source, stage + "-error", expected_code=1)
@@ -126,6 +148,13 @@ class IntegrationSuite:
         self.check(all(item["stage"] == stage for item in errors["errors"]), f"{filename} 错误阶段错误")
         self.check(all(item["span"]["line"] >= 1 and item["span"]["column"] >= 1 for item in errors["errors"]), f"{filename} 错误位置无效")
         self.check(not (out / "program.asm").exists(), f"{filename} 错误后仍生成目标代码")
+        if stage == "semantic":
+            symbols = json.loads((out / "symbols.json").read_text(encoding="utf-8"))
+            self.check("symbols" in symbols and "scopes" in symbols, f"{filename} 语义错误时未输出符号表")
+        report = out / "report.html"
+        self.check(report.is_file(), f"{filename} 缺少编译错误展示页")
+        html = report.read_text(encoding="utf-8")
+        self.check("编译失败" in html, f"{filename} 错误展示页未显示编译失败状态")
 
     def runtime_error(self, filename, kind, line):
         source = self.root / "tests/integration/cases" / filename
@@ -150,6 +179,12 @@ class IntegrationSuite:
         self.valid_program(examples / "03_while.mc", "03-while", {"n": 0, "sum": 15, "running": False})
         self.valid_program(cases / "loop.mc", "loop", {"i": 5, "sum": 10})
         self.valid_program(cases / "scope.mc", "scope", {"a": 11})
+        self.valid_program(
+            cases / "bool_equality.mc",
+            "bool-equality",
+            {"a": True, "b": False, "eq": False, "ne": True, "flipped": True, "x": 4, "rel": True},
+        )
+        self.io_memory()
 
         optimized = self.valid_program(cases / "optimization.mc", "optimization", {"a": 15, "condition": True, "preserved": 99})
         statistics = json.loads((optimized / "program.opt.json").read_text(encoding="utf-8"))
@@ -166,6 +201,9 @@ class IntegrationSuite:
         self.compile_error("undeclared_error.mc", "semantic")
         self.runtime_error("division_zero.mc", "divide-by-zero", 5)
         self.runtime_error("overflow.mc", "overflow", 4)
+        self.runtime_error("byte_range.mc", "byte-out-of-range", 3)
+        self.runtime_error("negative_address.mc", "negative-address", 3)
+        self.runtime_error("address_oob.mc", "address-out-of-bounds", 3)
 
         first, _ = self.run(examples / "01_basic.mc", "deterministic-a")
         second, _ = self.run(examples / "01_basic.mc", "deterministic-b")

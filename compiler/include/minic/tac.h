@@ -70,7 +70,13 @@ typedef enum {
     TAC_INSN_COPY,      /* x = y              (op1 读，result 写) */
     TAC_INSN_CJMP,      /* Cjmp(x, L1, L2)    (op1=条件, op2=L真, op3=L假) */
     TAC_INSN_JMP,       /* Jmp L              (op1=L) */
-    TAC_INSN_LABEL      /* Label L            (op1=L) */
+    TAC_INSN_LABEL,     /* Label L            (op1=L) */
+    TAC_INSN_READ_BYTE, /* x = ReadByte()     (result 写；0..255，EOF 为 -1) */
+    TAC_INSN_WRITE_BYTE,/* WriteByte(x)       (op1 读) */
+    TAC_INSN_LOAD_MEM,  /* x = LoadMem(a)     (op1 读地址, result 写；按 32 位字编号) */
+    TAC_INSN_STORE_MEM, /* StoreMem(a, x)     (op1=地址, op2=值；按 32 位字编号) */
+    TAC_INSN_PRINT_INT, /* PrintInt(x)        (op1 读) */
+    TAC_INSN_PRINT_BOOL /* PrintBool(x)       (op1 读) */
 } TacOpcode;
 
 typedef struct {
@@ -89,7 +95,8 @@ extern const TacOperand TAC_NO_OPERAND;
 /* 指令文本形式，写入 buf（>= 96 字节）。 */
 void tac_instruction_to_string(const TacInstruction *insn, char *buf, size_t buf_size);
 
-/* 该指令是否可能引发运行时错误（除零或 32 位溢出）。 */
+/* 该指令是否可能引发运行时错误（除零、32 位溢出、write_byte 取值
+ * 范围或 load/store 地址越界）。 */
 bool tac_instruction_may_trap(const TacInstruction *insn);
 
 /* ---------------- 程序 ---------------- */

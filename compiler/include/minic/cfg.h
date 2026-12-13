@@ -68,7 +68,7 @@ size_t cfg_label_block(const Cfg *cfg, uint32_t label_index);
  * 调用方 free。虚拟节点恒为可达。 */
 bool *cfg_unreachable_nodes(const Cfg *cfg);
 
-/* 边是否为循环回边（目标支配...此处用简单判定：目标节点在 BFS 序中先于源）。 */
+/* 边是否为循环回边（源节点从 ENTRY 可达且目标节点支配源节点）。 */
 bool cfg_is_back_edge(const Cfg *cfg, size_t from_node, size_t to_node);
 
 /* 序列化：.cfg.json 文本（UTF-8、snake_case、稳定数组顺序）。 */

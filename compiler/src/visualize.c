@@ -37,8 +37,13 @@ static size_t ast_child_count(const AstNode *node) {
             return 2;
         case AST_ASSIGN:
         case AST_UNARY:
+        case AST_LOAD:
+        case AST_WRITE_BYTE:
+        case AST_PRINT_INT:
+        case AST_PRINT_BOOL:
             return 1;
         case AST_BINARY:
+        case AST_STORE:
             return 2;
         default:
             return 0;
@@ -68,6 +73,17 @@ static const AstNode *ast_child_at(const AstNode *node, size_t index) {
             return ((const AstUnary *)node)->operand;
         case AST_BINARY:
             return index == 0 ? ((const AstBinary *)node)->lhs : ((const AstBinary *)node)->rhs;
+        case AST_LOAD:
+            return ((const AstLoad *)node)->address;
+        case AST_WRITE_BYTE:
+            return ((const AstWriteByte *)node)->value;
+        case AST_STORE:
+            return index == 0 ? ((const AstStore *)node)->address
+                              : ((const AstStore *)node)->value;
+        case AST_PRINT_INT:
+            return ((const AstPrintInt *)node)->value;
+        case AST_PRINT_BOOL:
+            return ((const AstPrintBool *)node)->value;
         default:
             return NULL;
     }
@@ -165,6 +181,24 @@ static void ast_detail(const AstNode *node, char *buffer, size_t size) {
         case AST_BINARY:
             snprintf(buffer, size, "%s", ast_binary_op_symbol(((const AstBinary *)node)->op));
             break;
+        case AST_READ_BYTE:
+            snprintf(buffer, size, "%s", "read_byte()");
+            break;
+        case AST_LOAD:
+            snprintf(buffer, size, "%s", "load");
+            break;
+        case AST_WRITE_BYTE:
+            snprintf(buffer, size, "%s", "write_byte");
+            break;
+        case AST_STORE:
+            snprintf(buffer, size, "%s", "store");
+            break;
+        case AST_PRINT_INT:
+            snprintf(buffer, size, "%s", "printi");
+            break;
+        case AST_PRINT_BOOL:
+            snprintf(buffer, size, "%s", "printb");
+            break;
         case AST_BLOCK:
             snprintf(buffer, size, "%zu items", ((const AstBlock *)node)->count);
             break;
@@ -188,10 +222,25 @@ static void ast_draw_edges(FILE *file, const AstNode *node, const AstLayout *lay
     }
 }
 
+static bool ast_is_expression(const AstNode *node) {
+    switch (node->kind) {
+        case AST_INT_LITERAL:
+        case AST_BOOL_LITERAL:
+        case AST_IDENTIFIER:
+        case AST_UNARY:
+        case AST_BINARY:
+        case AST_READ_BYTE:
+        case AST_LOAD:
+            return true;
+        default:
+            return false;
+    }
+}
+
 static void ast_draw_nodes(FILE *file, const AstNode *node, const AstLayout *layouts, size_t depth) {
     double x = layouts[node->id].x - NODE_WIDTH / 2.0;
     double y = SVG_MARGIN + depth * LEVEL_HEIGHT;
-    const char *fill = node->kind >= AST_INT_LITERAL ? "#eff6ff" : "#f8fafc";
+    const char *fill = ast_is_expression(node) ? "#eff6ff" : "#f8fafc";
     char detail[256];
     ast_detail(node, detail, sizeof(detail));
 

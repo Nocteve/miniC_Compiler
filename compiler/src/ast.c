@@ -181,6 +181,61 @@ AstBinary *ast_binary_new(AstContext *ctx, AstBinaryOp op, AstNode *lhs, AstNode
     return node;
 }
 
+AstReadByte *ast_read_byte_new(AstContext *ctx, SourceSpan span) {
+    AstReadByte *node = ast_ctx_alloc(ctx, sizeof(AstReadByte));
+    if (!node) return NULL;
+    node->base.kind = AST_READ_BYTE;
+    node->base.span = span;
+    return node;
+}
+
+AstLoad *ast_load_new(AstContext *ctx, AstNode *address, SourceSpan span) {
+    AstLoad *node = ast_ctx_alloc(ctx, sizeof(AstLoad));
+    if (!node) return NULL;
+    node->base.kind = AST_LOAD;
+    node->base.span = span;
+    node->address = address;
+    return node;
+}
+
+AstWriteByte *ast_write_byte_new(AstContext *ctx, AstNode *value, SourceSpan span) {
+    AstWriteByte *node = ast_ctx_alloc(ctx, sizeof(AstWriteByte));
+    if (!node) return NULL;
+    node->base.kind = AST_WRITE_BYTE;
+    node->base.span = span;
+    node->value = value;
+    return node;
+}
+
+AstStore *ast_store_new(AstContext *ctx, AstNode *address, AstNode *value,
+                        SourceSpan span) {
+    AstStore *node = ast_ctx_alloc(ctx, sizeof(AstStore));
+    if (!node) return NULL;
+    node->base.kind = AST_STORE;
+    node->base.span = span;
+    node->address = address;
+    node->value = value;
+    return node;
+}
+
+AstPrintInt *ast_print_int_new(AstContext *ctx, AstNode *value, SourceSpan span) {
+    AstPrintInt *node = ast_ctx_alloc(ctx, sizeof(AstPrintInt));
+    if (!node) return NULL;
+    node->base.kind = AST_PRINT_INT;
+    node->base.span = span;
+    node->value = value;
+    return node;
+}
+
+AstPrintBool *ast_print_bool_new(AstContext *ctx, AstNode *value, SourceSpan span) {
+    AstPrintBool *node = ast_ctx_alloc(ctx, sizeof(AstPrintBool));
+    if (!node) return NULL;
+    node->base.kind = AST_PRINT_BOOL;
+    node->base.span = span;
+    node->value = value;
+    return node;
+}
+
 /* ------------------------------------------------------------------ */
 /* 稳定节点编号：前序遍历，从 1 开始                                      */
 /* ------------------------------------------------------------------ */
@@ -200,9 +255,13 @@ static void number_expr(Numbering *num, AstNode *node) {
             number_expr(num, ((AstBinary *)node)->lhs);
             number_expr(num, ((AstBinary *)node)->rhs);
             break;
+        case AST_LOAD:
+            number_expr(num, ((AstLoad *)node)->address);
+            break;
         case AST_INT_LITERAL:
         case AST_BOOL_LITERAL:
         case AST_IDENTIFIER:
+        case AST_READ_BYTE:
             break;
         default:
             break;
@@ -240,12 +299,27 @@ static void number_stmt(Numbering *num, AstNode *node) {
         case AST_ASSIGN:
             number_expr(num, ((AstAssign *)node)->value);
             break;
+        case AST_WRITE_BYTE:
+            number_expr(num, ((AstWriteByte *)node)->value);
+            break;
+        case AST_STORE:
+            number_expr(num, ((AstStore *)node)->address);
+            number_expr(num, ((AstStore *)node)->value);
+            break;
+        case AST_PRINT_INT:
+            number_expr(num, ((AstPrintInt *)node)->value);
+            break;
+        case AST_PRINT_BOOL:
+            number_expr(num, ((AstPrintBool *)node)->value);
+            break;
         case AST_EMPTY:
         case AST_INT_LITERAL:
         case AST_BOOL_LITERAL:
         case AST_IDENTIFIER:
         case AST_UNARY:
         case AST_BINARY:
+        case AST_READ_BYTE:
+        case AST_LOAD:
         case AST_KIND_COUNT:
             break;
         case AST_PROGRAM:
@@ -285,6 +359,12 @@ const char *ast_kind_name(AstKind kind) {
         case AST_IDENTIFIER:   return "Identifier";
         case AST_UNARY:        return "UnaryExpr";
         case AST_BINARY:       return "BinaryExpr";
+        case AST_READ_BYTE:    return "ReadByte";
+        case AST_LOAD:         return "Load";
+        case AST_WRITE_BYTE:   return "WriteByte";
+        case AST_STORE:        return "Store";
+        case AST_PRINT_INT:    return "PrintInt";
+        case AST_PRINT_BOOL:   return "PrintBool";
         case AST_KIND_COUNT:   break;
     }
     return "Unknown";

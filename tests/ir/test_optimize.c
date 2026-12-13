@@ -36,6 +36,10 @@ static TacProgram *generate_tac(AstProgram *program) {
     return tac;
 }
 
+static TacProgram *gen_block(AstNode **items, size_t count) {
+    return generate_tac(ir_program(ir_block(items, count)));
+}
+
 /* 专项 1/2：常量算术、关系与布尔表达式折叠 */
 static void test_constant_folding(void) {
     IrTacBuilder builder;
@@ -534,6 +538,183 @@ static void test_report_json(void) {
     CHECK(strstr(buffer, "\"dead_temporary_instructions_removed\": 2") != NULL);
 }
 
+static void test_builtin_io_side_effects_preserved(void) {
+    /* read_byte 结果不再被引用时，读入指令仍必须保留 */
+    AstNode *items[] = {
+        ir_decl("a", MINIC_TYPE_INT, ir_read_byte()),
+    };
+    TacProgram *tac = gen_block(items, 1);
+    if (!tac)
+        return;
+    TacProgram *optimized = NULL;
+    OptimizationReport *report = NULL;
+    CHECK(ir_optimize_and_check(tac, &optimized, &report));
+    CHECK(ir_tac_contains(optimized, "ReadByte()"));
+    free(report);
+    tac_program_destroy(optimized);
+    free(optimized);
+    tac_program_destroy(tac);
+    free(tac);
+}
+
+static void test_memory_operations_not_propagated(void) {
+    /* store 一个已知常量后 load 同一地址：不得做内存常量传播 */
+    AstNode *items[] = {
+        ir_store(ir_int(2), ir_int(5)),
+        ir_decl("b", MINIC_TYPE_INT, ir_load(ir_int(2))),
+        ir_print_int(ir_var("b", MINIC_TYPE_INT)),
+    };
+    TacProgram *tac = gen_block(items, 3);
+    if (!tac)
+        return;
+    TacProgram *optimized = NULL;
+    OptimizationReport *report = NULL;
+    CHECK(ir_optimize_and_check(tac, &optimized, &report));
+    CHECK(ir_tac_contains(optimized, "StoreMem(2, 5)"));
+    CHECK(ir_tac_contains(optimized, "LoadMem(2)"));
+    /* 优化前后行为等价：输出仍为 5 */
+    ir_set_input(NULL, 0);
+    IrExecResult before = ir_execute(tac, 10000);
+    IrExecResult after = ir_execute(optimized, 10000);
+    CHECK(before.ok && after.ok);
+    CHECK(after.output_count == 1 && after.output_values[0] == 5);
+    CHECK(ir_exec_equal(&before, &after, tac));
+    ir_exec_result_free(&before);
+    ir_exec_result_free(&after);
+    free(report);
+    tac_program_destroy(optimized);
+    free(optimized);
+    tac_program_destroy(tac);
+    free(tac);
+}
+
+static void test_builtin_io_order_and_output_preserved(void) {
+    /* write_byte/store/printi 交错：优化后顺序与输出序列不变 */
+    AstNode *items[] = {
+        ir_decl("a", MINIC_TYPE_INT, ir_read_byte()),
+        ir_write_byte(ir_var("a", MINIC_TYPE_INT)),
+        ir_store(ir_var("a", MINIC_TYPE_INT),
+                 ir_binary(AST_BIN_ADD, ir_var("a", MINIC_TYPE_INT),
+                           ir_int(3))),
+        ir_decl("b", MINIC_TYPE_INT,
+                ir_load(ir_var("a", MINIC_TYPE_INT))),
+        ir_write_byte(ir_var("b", MINIC_TYPE_INT)),
+        ir_print_int(ir_var("b", MINIC_TYPE_INT)),
+    };
+    int32_t input[] = { 65 };
+    TacProgram *tac = gen_block(items, 6);
+    if (!tac)
+        return;
+    TacProgram *optimized = NULL;
+    OptimizationReport *report = NULL;
+    CHECK(ir_optimize_and_check(tac, &optimized, &report));
+
+    /* 优化后文本中 WriteByte 先于 StoreMem 先于 PrintInt */
+    char *text = ir_tac_text(optimized);
+    char *p_write = strstr(text, "WriteByte");
+    char *p_store = strstr(text, "StoreMem");
+    char *p_print = strstr(text, "PrintInt");
+    CHECK(p_write != NULL && p_store != NULL && p_print != NULL);
+    CHECK(p_write < p_store && p_store < p_print);
+    free(text);
+
+    ir_set_input(input, 1);
+    IrExecResult before = ir_execute(tac, 10000);
+    IrExecResult after = ir_execute(optimized, 10000);
+    CHECK(before.ok && after.ok);
+    CHECK(after.output_count == 3);
+    CHECK(after.output_values[0] == 65);
+    CHECK(after.output_values[1] == 68);
+    CHECK(after.output_values[2] == 68);
+    CHECK(ir_exec_equal(&before, &after, tac));
+    ir_exec_result_free(&before);
+    ir_exec_result_free(&after);
+    ir_set_input(NULL, 0);
+    free(report);
+    tac_program_destroy(optimized);
+    free(optimized);
+    tac_program_destroy(tac);
+    free(tac);
+}
+
+static void test_executor_builtin_io(void) {
+    /* 解释器支持 read_byte（含 EOF）与内存读写（含越界报错） */
+    AstNode *items[] = {
+        ir_decl("a", MINIC_TYPE_INT, ir_read_byte()),
+        ir_decl("eof", MINIC_TYPE_INT, ir_read_byte()),
+        ir_store(ir_int(1), ir_var("a", MINIC_TYPE_INT)),
+        ir_decl("b", MINIC_TYPE_INT, ir_load(ir_int(1))),
+        ir_print_bool(ir_binary(AST_BIN_EQ,
+                                ir_var("eof", MINIC_TYPE_INT), ir_int(-1))),
+    };
+    TacProgram *tac = gen_block(items, 5);
+    if (!tac)
+        return;
+    int32_t input[] = { 200 };
+    ir_set_input(input, 1);
+    IrExecResult result = ir_execute(tac, 10000);
+    CHECK(result.ok);
+    CHECK(result.output_count == 1 && result.output_values[0] == 1);
+    bool found = false;
+    CHECK(ir_exec_var(&result, tac, 3, &found) == 200 && found);
+    ir_exec_result_free(&result);
+
+    /* 无输入时 read_byte 返回 -1 */
+    ir_set_input(NULL, 0);
+    result = ir_execute(tac, 10000);
+    CHECK(result.ok);
+    CHECK(ir_exec_var(&result, tac, 2, &found) == -1 && found);
+    ir_exec_result_free(&result);
+
+    /* 越界地址报 bad-address */
+    {
+        AstNode *bad[] = {
+            ir_decl("a", MINIC_TYPE_INT, ir_load(ir_int(-1))),
+        };
+        TacProgram *bad_tac = gen_block(bad, 1);
+        if (bad_tac) {
+            IrExecResult bad_result = ir_execute(bad_tac, 10000);
+            CHECK(!bad_result.ok);
+            CHECK_STR_EQ("bad-address", bad_result.error_kind);
+            ir_exec_result_free(&bad_result);
+            tac_program_destroy(bad_tac);
+            free(bad_tac);
+        }
+    }
+    ir_set_input(NULL, 0);
+    tac_program_destroy(tac);
+    free(tac);
+}
+
+static void test_bool_eq_dead_cmp_and_copy_const(void) {
+    IrTacBuilder builder;
+    ir_tac_init(&builder);
+    TacOperand v1 = ir_tac_var(&builder, MINIC_TYPE_INT);
+    TacOperand v2 = ir_tac_var(&builder, MINIC_TYPE_BOOL);
+    TacOperand v3 = ir_tac_var(&builder, MINIC_TYPE_BOOL);
+    TacOperand t_dead_cmp = ir_tac_temp(&builder, MINIC_TYPE_BOOL);
+    TacOperand t_eq = ir_tac_temp(&builder, MINIC_TYPE_BOOL);
+    ir_emit_bin(&builder, t_dead_cmp, TAC_OP_LT, v1, tac_const_int(10));
+    ir_emit_const(&builder, v2, tac_const_bool(true));
+    ir_emit_bin(&builder, t_eq, TAC_OP_EQ, v2, tac_const_bool(false));
+    ir_emit_copy(&builder, v3, t_eq);
+
+    TacProgram *optimized = NULL;
+    OptimizationReport *report = NULL;
+    CHECK(ir_optimize_and_check(&builder.prog, &optimized, &report));
+    CHECK(!ir_tac_contains(optimized, "< 10"));
+    CHECK(report->dead_temporary_instructions_removed >= 1);
+    CHECK(optimized->instruction_count == 2);
+    CHECK(optimized->instructions[1].opcode == TAC_INSN_CONST);
+    CHECK(optimized->instructions[1].op1.kind == TAC_OPERAND_CONST_BOOL);
+    CHECK(optimized->instructions[1].op1.as.bool_value == false);
+    check_equivalence(&builder.prog, optimized);
+    tac_program_destroy(optimized);
+    free(optimized);
+    free(report);
+    ir_tac_destroy(&builder);
+}
+
 int main(void) {
     test_constant_folding();
     test_cross_block_propagation();
@@ -549,6 +730,11 @@ int main(void) {
     test_short_circuit_equivalence();
     test_fixpoint();
     test_overflow_position_preserved();
+    test_builtin_io_side_effects_preserved();
+    test_memory_operations_not_propagated();
+    test_builtin_io_order_and_output_preserved();
+    test_executor_builtin_io();
+    test_bool_eq_dead_cmp_and_copy_const();
     test_report_json();
     return ir_test_summary() ? 1 : 0;
 }

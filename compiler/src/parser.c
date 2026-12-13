@@ -32,6 +32,14 @@ static const Token *parser_previous(Parser *p) {
     return &p->ts->tokens[p->pos - 1];
 }
 
+/* 查看当前 Token 之后的下一个 Token（越界时返回 EOF）。 */
+static const Token *parser_peek_next(Parser *p) {
+    if (p->pos + 1 >= p->ts->count) {
+        return &p->ts->tokens[p->ts->count - 1];  /* EOF */
+    }
+    return &p->ts->tokens[p->pos + 1];
+}
+
 static bool parser_check(Parser *p, TokenKind kind) {
     return parser_peek(p)->kind == kind;
 }
@@ -167,9 +175,66 @@ static AstNode *parse_binary_level(Parser *p, AstNode *(*sub)(Parser *),
     return lhs;
 }
 
+/* 内建表达式名：read_byte() 与 load(address)。仅当标识符后紧跟 "("
+ * 时按内建语法解析，普通变量引用不受影响。 */
+static bool is_builtin_expression_start(Parser *p) {
+    const Token *tok = parser_peek(p);
+    if (tok->kind != TOK_IDENTIFIER)
+        return false;
+    if (strcmp(tok->lexeme, "read_byte") != 0 && strcmp(tok->lexeme, "load") != 0)
+        return false;
+    return parser_peek_next(p)->kind == TOK_LPAREN;
+}
+
+/* 内建语句名：write_byte(expr); store(a, x); printi(expr); printb(expr); */
+static bool is_builtin_statement_start(Parser *p) {
+    const Token *tok = parser_peek(p);
+    if (tok->kind != TOK_IDENTIFIER)
+        return false;
+    if (strcmp(tok->lexeme, "write_byte") != 0 && strcmp(tok->lexeme, "store") != 0 &&
+        strcmp(tok->lexeme, "printi") != 0 && strcmp(tok->lexeme, "printb") != 0)
+        return false;
+    return parser_peek_next(p)->kind == TOK_LPAREN;
+}
+
+/* builtinExpression = "read_byte" "(" ")" | "load" "(" expression ")" */
+static AstNode *parse_builtin_expression(Parser *p) {
+    const Token *name = parser_advance(p);  /* read_byte | load */
+    bool is_read_byte = strcmp(name->lexeme, "read_byte") == 0;
+    AstNode *address = NULL;
+
+    if (!parser_expect(p, TOK_LPAREN, "'('")) {
+        parser_synchronize(p);
+        return NULL;
+    }
+    if (!is_read_byte) {
+        address = parse_expression(p);
+        if (!address) {
+            parser_synchronize(p);
+            return NULL;
+        }
+    }
+    if (!parser_expect(p, TOK_RPAREN, "')'")) {
+        parser_synchronize(p);
+        return NULL;
+    }
+    if (is_read_byte) {
+        AstReadByte *node = ast_read_byte_new(p->ctx, parser_span_from(p, name));
+        if (!node) return parser_oom(p);
+        return (AstNode *)node;
+    }
+    {
+        AstLoad *node = ast_load_new(p->ctx, address, parser_span_from(p, name));
+        if (!node) return parser_oom(p);
+        return (AstNode *)node;
+    }
+}
+
 static AstNode *parse_primary(Parser *p) {
     const Token *tok = parser_peek(p);
 
+    if (is_builtin_expression_start(p))
+        return parse_builtin_expression(p);
     if (tok->kind == TOK_INTEGER) {
         parser_advance(p);
         return (AstNode *)ast_int_literal_new(p->ctx, tok->int_value, tok->span);
@@ -359,15 +424,14 @@ static AstNode *parse_assignment(Parser *p) {
     const Token *semi;
     AstAssign *assign;
 
-    if (is_unsupported_statement_word(name->lexeme)) {
-        parser_error_at(p, name, "MiniC 不支持 \"%s\" 语句", name->lexeme);
-        parser_synchronize(p);
-        return NULL;
-    }
     if (!parser_check(p, TOK_ASSIGN)) {
-        parser_error_at(p, name,
-                        "表达式不能单独作为语句；MiniC 只支持赋值语句（\"%s = ...;\"），"
-                        "赋值也不能作为表达式", name->lexeme);
+        if (is_unsupported_statement_word(name->lexeme)) {
+            parser_error_at(p, name, "MiniC 不支持 \"%s\" 语句", name->lexeme);
+        } else {
+            parser_error_at(p, name,
+                            "表达式不能单独作为语句；MiniC 只支持赋值语句（\"%s = ...;\"），"
+                            "赋值也不能作为表达式", name->lexeme);
+        }
         parser_synchronize(p);
         return NULL;
     }
@@ -391,6 +455,74 @@ static AstNode *parse_assignment(Parser *p) {
                             value, parser_span_from(p, name));
     if (!assign) return parser_oom(p);
     return (AstNode *)assign;
+}
+
+/* builtinStatement = "write_byte" "(" expression ")" ";"
+ *                  | "store" "(" expression "," expression ")" ";"
+ *                  | "printi" "(" expression ")" ";"
+ *                  | "printb" "(" expression ")" ";" */
+static AstNode *parse_builtin_statement(Parser *p) {
+    const Token *name = parser_advance(p);  /* 名字类别调用方已检查 */
+    bool is_write_byte = strcmp(name->lexeme, "write_byte") == 0;
+    bool is_store = strcmp(name->lexeme, "store") == 0;
+    AstNode *address = NULL;
+    AstNode *value = NULL;
+    const Token *semi;
+
+    if (!parser_expect(p, TOK_LPAREN, "'('")) {
+        parser_synchronize(p);
+        return NULL;
+    }
+    if (is_store) {
+        address = parse_expression(p);
+        if (!address) {
+            parser_synchronize(p);
+            return NULL;
+        }
+        if (!parser_expect(p, TOK_COMMA, "','")) {
+            parser_synchronize(p);
+            return NULL;
+        }
+    }
+    value = parse_expression(p);
+    if (!value) {
+        parser_synchronize(p);
+        return NULL;
+    }
+    if (!parser_expect(p, TOK_RPAREN, "')'")) {
+        parser_synchronize(p);
+        return NULL;
+    }
+    semi = parser_expect(p, TOK_SEMICOLON, "';'");
+    if (!semi) {
+        parser_synchronize(p);
+        return NULL;
+    }
+
+    if (is_write_byte) {
+        AstWriteByte *node =
+            ast_write_byte_new(p->ctx, value, parser_span_from(p, name));
+        if (!node) return parser_oom(p);
+        return (AstNode *)node;
+    }
+    if (is_store) {
+        AstStore *node =
+            ast_store_new(p->ctx, address, value, parser_span_from(p, name));
+        if (!node) return parser_oom(p);
+        return (AstNode *)node;
+    }
+    if (strcmp(name->lexeme, "printi") == 0) {
+        AstPrintInt *node =
+            ast_print_int_new(p->ctx, value, parser_span_from(p, name));
+        if (!node) return parser_oom(p);
+        return (AstNode *)node;
+    }
+    {
+        AstPrintBool *node =
+            ast_print_bool_new(p->ctx, value, parser_span_from(p, name));
+        if (!node) return parser_oom(p);
+        return (AstNode *)node;
+    }
 }
 
 static AstNode *parse_statement(Parser *p) {
@@ -419,6 +551,8 @@ static AstNode *parse_statement(Parser *p) {
             parser_error(p, "声明只能出现在语句块中，不能作为无花括号的 if/while 受控语句");
             return parse_declaration(p);
         case TOK_IDENTIFIER:
+            if (is_builtin_statement_start(p))
+                return parse_builtin_statement(p);
             return parse_assignment(p);
         default:
             parser_error(p, "不支持的语句形式（遇到 \"%s\"）", tok->lexeme);

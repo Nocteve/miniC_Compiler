@@ -52,6 +52,7 @@ typedef enum {
     TOK_LPAREN,   /* ( */
     TOK_RPAREN,   /* ) */
     TOK_SEMICOLON,/* ; */
+    TOK_COMMA,    /* , */
 
     TOK_KIND_COUNT
 } TokenKind;

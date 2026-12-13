@@ -10,5 +10,8 @@ pub mod machine;
 pub mod result;
 
 pub use assembly::{parse_assembly, Assembly, LoadError};
-pub use machine::{execute, ErrorCategory, ExecError, ExecOutcome, Status, TraceEvent};
+pub use machine::{
+    execute, execute_io, ByteInput, ByteOutput, ErrorCategory, ExecError, ExecOutcome, Memory,
+    Status, StdinByteInput, StdoutByteOutput, TraceEvent, DEFAULT_MEMORY_WORDS,
+};
 pub use result::{build_result_json, MapFile, DEFAULT_MAX_STEPS};

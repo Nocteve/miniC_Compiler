@@ -43,11 +43,14 @@ void *compilation_alloc(Compilation *compilation, size_t size)
     }
     if (compilation->current_chunk == NULL ||
         compilation->current_chunk->capacity - compilation->current_chunk->used < aligned) {
-        size_t chunk_size = ARENA_CHUNK_MIN;
+        size_t chunk_size = aligned + align_up(ARENA_CHUNK_HEADER);
         ArenaChunk *chunk;
 
-        if (chunk_size < aligned + ARENA_CHUNK_HEADER) {
-            chunk_size = aligned + ARENA_CHUNK_HEADER;
+        if (chunk_size < aligned) {
+            return NULL;
+        }
+        if (chunk_size < ARENA_CHUNK_MIN) {
+            chunk_size = ARENA_CHUNK_MIN;
         }
         chunk = (ArenaChunk *)calloc(1, chunk_size);
         if (chunk == NULL) {

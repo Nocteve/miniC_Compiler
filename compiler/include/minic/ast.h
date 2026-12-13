@@ -26,6 +26,12 @@ typedef enum {
     AST_IDENTIFIER,
     AST_UNARY,
     AST_BINARY,
+    AST_READ_BYTE,   /* 内建表达式 read_byte()，返回 int */
+    AST_LOAD,        /* 内建表达式 load(address)，返回 int */
+    AST_WRITE_BYTE,  /* 内建语句 write_byte(expr); */
+    AST_STORE,       /* 内建语句 store(address, value); */
+    AST_PRINT_INT,   /* 内建语句 printi(expr); */
+    AST_PRINT_BOOL,  /* 内建语句 printb(expr); */
     AST_KIND_COUNT
 } AstKind;
 
@@ -77,6 +83,12 @@ typedef struct AstBoolLiteral AstBoolLiteral;
 typedef struct AstIdentifier AstIdentifier;
 typedef struct AstUnary AstUnary;
 typedef struct AstBinary AstBinary;
+typedef struct AstReadByte AstReadByte;
+typedef struct AstLoad AstLoad;
+typedef struct AstWriteByte AstWriteByte;
+typedef struct AstStore AstStore;
+typedef struct AstPrintInt AstPrintInt;
+typedef struct AstPrintBool AstPrintBool;
 
 /* program = "int" "main" "(" ")" block EOF */
 struct AstProgram {
@@ -160,6 +172,46 @@ struct AstBinary {
     AstNode *rhs;
 };
 
+/* 内建表达式 read_byte()：从标准输入读取一个字节，返回 int（0..255，
+ * 输入结束返回 -1）。无子表达式。 */
+struct AstReadByte {
+    AstNode base;
+};
+
+/* 内建表达式 load(address)：按 32 位字地址读取内存，返回 int。
+ * address 为 int 表达式。 */
+struct AstLoad {
+    AstNode base;
+    AstNode *address;
+};
+
+/* 内建语句 write_byte(expr);：把 expr 的低 8 位写到标准输出。
+ * 取值范围与运行时错误由虚拟机检查。value 为 int 表达式。 */
+struct AstWriteByte {
+    AstNode base;
+    AstNode *value;
+};
+
+/* 内建语句 store(address, value);：按 32 位字地址写入内存。
+ * address、value 均为 int 表达式。 */
+struct AstStore {
+    AstNode base;
+    AstNode *address;
+    AstNode *value;
+};
+
+/* 内建语句 printi(expr);：以十进制形式输出整数。value 为 int 表达式。 */
+struct AstPrintInt {
+    AstNode base;
+    AstNode *value;
+};
+
+/* 内建语句 printb(expr);：输出 true / false。value 为 bool 表达式。 */
+struct AstPrintBool {
+    AstNode base;
+    AstNode *value;
+};
+
 /* AST 内存上下文：节点编号计数器和统一节点存储。
  * 不使用任何全局状态；一次编译对应一个上下文，
  * ast_free_program 一次性释放整棵树。 */
@@ -189,6 +241,13 @@ AstIdentifier *ast_identifier_new(AstContext *ctx, const char *name, SourceSpan 
 AstUnary      *ast_unary_new(AstContext *ctx, AstUnaryOp op, AstNode *operand, SourceSpan span);
 AstBinary     *ast_binary_new(AstContext *ctx, AstBinaryOp op, AstNode *lhs, AstNode *rhs,
                               SourceSpan span);
+AstReadByte   *ast_read_byte_new(AstContext *ctx, SourceSpan span);
+AstLoad       *ast_load_new(AstContext *ctx, AstNode *address, SourceSpan span);
+AstWriteByte  *ast_write_byte_new(AstContext *ctx, AstNode *value, SourceSpan span);
+AstStore      *ast_store_new(AstContext *ctx, AstNode *address, AstNode *value,
+                             SourceSpan span);
+AstPrintInt   *ast_print_int_new(AstContext *ctx, AstNode *value, SourceSpan span);
+AstPrintBool  *ast_print_bool_new(AstContext *ctx, AstNode *value, SourceSpan span);
 
 /* 前序遍历整棵树，从 1 开始重新分配稳定节点编号。
  * 语法分析成功后由 parser 调用；对同一源码多次解析得到的编号一致。 */

@@ -55,6 +55,12 @@ AstNode *ir_decl(const char *name, MinicType type,
 AstNode *ir_assign(const char *name, AstNode *value);
 AstNode *ir_if(AstNode *cond, AstNode *then_stmt, AstNode *else_stmt);
 AstNode *ir_while(AstNode *cond, AstNode *body);
+AstNode *ir_read_byte(void);
+AstNode *ir_load(AstNode *address);
+AstNode *ir_write_byte(AstNode *value);
+AstNode *ir_store(AstNode *address, AstNode *value);
+AstNode *ir_print_int(AstNode *value);
+AstNode *ir_print_bool(AstNode *value);
 AstNode *ir_block(AstNode **items, size_t count);
 AstNode *ir_block2(AstNode *first, ...); /* 以 NULL 结尾的便捷形式 */
 AstProgram *ir_program(AstNode *main_block);
@@ -102,18 +108,26 @@ bool ir_optimize_and_check(const TacProgram *input, TacProgram **out_optimized,
 
 typedef struct {
     bool ok;                    /* true = 正常终止，false = 运行时错误 */
-    const char *error_kind;     /* "division-by-zero" / "integer-overflow"，静态串 */
+    const char *error_kind;     /* "division-by-zero" / "integer-overflow" /
+                                   "bad-address"，静态串 */
     uint32_t error_line;
     uint32_t error_column;
     int64_t steps;
     int32_t *var_values;        /* 按 variables[] 顺序，variable_count 项 */
+    int32_t *output_values;     /* WriteByte/PrintInt 的值、PrintBool 的 0/1，
+                                   按发生顺序；output_count 项 */
+    size_t output_count;
 } IrExecResult;
 
-/* 执行 TAC；变量初值 0，最多 max_steps 条指令。 */
+/* 设置 read_byte 的脚本化输入（按字节取值）；NULL/0 表示立即 EOF。
+ * 指向的数组在执行期间必须保持有效。 */
+void ir_set_input(const int32_t *values, size_t count);
+
+/* 执行 TAC；变量与内存初值 0，最多 max_steps 条指令。 */
 IrExecResult ir_execute(const TacProgram *program, int64_t max_steps);
 void ir_exec_result_free(IrExecResult *result);
 
-/* 等价性比较：执行状态、错误类别与位置、源变量最终值。 */
+/* 等价性比较：执行状态、错误类别与位置、输出序列、源变量最终值。 */
 bool ir_exec_equal(const IrExecResult *a, const IrExecResult *b,
                    const TacProgram *program);
 

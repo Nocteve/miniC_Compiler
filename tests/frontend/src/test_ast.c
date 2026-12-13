@@ -153,8 +153,54 @@ static void test_bool_literals_and_identifiers(void) {
     parse_result_free(&r);
 }
 
+static void test_builtin_io_nodes_and_names(void) {
+    /* 内建节点的前序编号稳定，kind 名称用于 ast.json */
+    const char *src =
+        "int main()\n"
+        "{\n"
+        "    int a = read_byte();\n"
+        "    store(1, load(a));\n"
+        "    printi(a);\n"
+        "    printb(a > 0);\n"
+        "}\n";
+    ParseResult r = parse_string(src);
+    AstStore *store;
+    AstLoad *load;
+    AstProgram *p2;
+    uint64_t id_a, id_store;
+    CHECK(r.parse_ok);
+    CHECK(r.program->base.id == 1);
+    /* Program(1) Block(2) decl(3) init ReadByte(4) ; store(5) addr 1(6)
+     * value Load(7) addr id a(8) ; printi(9) value a(10) ;
+     * printb(11) value >(12) a(13) 0(14) */
+    store = (AstStore *)r.program->body->items[1];
+    CHECK(store->base.kind == AST_STORE);
+    id_store = store->base.id;
+    CHECK(id_store == 5);
+    load = (AstLoad *)store->value;
+    CHECK(load->base.id == 7);
+    CHECK_STREQ(ast_kind_name(AST_READ_BYTE), "ReadByte");
+    CHECK_STREQ(ast_kind_name(AST_LOAD), "Load");
+    CHECK_STREQ(ast_kind_name(AST_WRITE_BYTE), "WriteByte");
+    CHECK_STREQ(ast_kind_name(AST_STORE), "Store");
+    CHECK_STREQ(ast_kind_name(AST_PRINT_INT), "PrintInt");
+    CHECK_STREQ(ast_kind_name(AST_PRINT_BOOL), "PrintBool");
+    /* 同一源码再次解析，编号一致 */
+    id_a = load->address->id;
+    {
+        ParseResult again = parse_string(src);
+        CHECK(again.parse_ok);
+        p2 = again.program;
+        CHECK(((AstStore *)p2->body->items[1])->base.id == id_store);
+        CHECK(((AstLoad *)((AstStore *)p2->body->items[1])->value)->address->id == id_a);
+        parse_result_free(&again);
+    }
+    parse_result_free(&r);
+}
+
 REGISTER_TEST(test_preorder_ids)
 REGISTER_TEST(test_ids_are_stable_across_parses)
 REGISTER_TEST(test_declaration_spans)
 REGISTER_TEST(test_names_and_symbols)
 REGISTER_TEST(test_bool_literals_and_identifiers)
+REGISTER_TEST(test_builtin_io_nodes_and_names)

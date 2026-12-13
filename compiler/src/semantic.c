@@ -8,7 +8,10 @@
  * - if / while 条件必须是 bool（6.4）；
  * - 声明后可见、同域重复声明报错、内层遮蔽、逐层向外查找（6.5）；
  * - 初始化表达式在引入新变量之前求值，绑定外层同名变量（6.6）；
- * - 每个变量引用绑定唯一 symbol_id（6.7）。
+ * - 每个变量引用绑定唯一 symbol_id（6.7）；
+ * - 内建表达式的类型规则：read_byte() 与 load(address) 为 int，
+ *   load/store 的地址为 int；write_byte/printi 参数为 int、
+ *   printb 参数为 bool。
  *
  * 标注写进 SemanticInfo 按节点 id 索引的数组（AST 节点结构
  * 未预留标注字段；如需直接在 AST 上标注，可在 AstNode 头部增加
@@ -153,6 +156,34 @@ static uint64_t max_node_id(const AstNode *node)
         }
         break;
     }
+    case AST_LOAD: {
+        uint64_t child = max_node_id(((const AstLoad *)node)->address);
+        if (child > max) {
+            max = child;
+        }
+        break;
+    }
+    case AST_WRITE_BYTE:
+    case AST_PRINT_INT:
+    case AST_PRINT_BOOL: {
+        uint64_t child = max_node_id(((const AstPrintInt *)node)->value);
+        if (child > max) {
+            max = child;
+        }
+        break;
+    }
+    case AST_STORE: {
+        const AstStore *store = (const AstStore *)node;
+        uint64_t addr = max_node_id(store->address);
+        uint64_t value = max_node_id(store->value);
+        if (addr > max) {
+            max = addr;
+        }
+        if (value > max) {
+            max = value;
+        }
+        break;
+    }
     default:
         break;
     }
@@ -268,6 +299,24 @@ static MinicType check_expression(SemContext *ctx, AstNode *node, ScopeId scope)
     case AST_BINARY:
         type = check_binary(ctx, (AstBinary *)node, scope);
         break;
+    case AST_READ_BYTE:
+        type = MINIC_TYPE_INT;
+        break;
+    case AST_LOAD: {
+        AstLoad *load = (AstLoad *)node;
+        MinicType address = check_expression(ctx, load->address, scope);
+
+        if (address == MINIC_TYPE_INVALID) {
+            break;
+        }
+        if (address != MINIC_TYPE_INT) {
+            diag_report(ctx->diagnostics, DIAG_SEMANTIC, load->address->span,
+                        "load 的地址必须是 int 类型");
+            break;
+        }
+        type = MINIC_TYPE_INT;
+        break;
+    }
     default:
         diag_report(ctx->diagnostics, DIAG_INTERNAL, node->span,
                     "表达式位置出现非法节点");
@@ -391,6 +440,56 @@ static void check_statement(SemContext *ctx, AstNode *node, ScopeId scope)
     case AST_EMPTY:
         mark_scope(ctx, node, scope);
         break;
+    case AST_WRITE_BYTE: {
+        AstWriteByte *write_byte = (AstWriteByte *)node;
+        MinicType value_type = check_expression(ctx, write_byte->value, scope);
+
+        mark_scope(ctx, node, scope);
+        if (value_type != MINIC_TYPE_INVALID && value_type != MINIC_TYPE_INT) {
+            diag_report(ctx->diagnostics, DIAG_SEMANTIC, write_byte->value->span,
+                        "write_byte 的参数必须是 int 类型");
+        }
+        break;
+    }
+    case AST_STORE: {
+        AstStore *store = (AstStore *)node;
+        MinicType address_type = check_expression(ctx, store->address, scope);
+        MinicType value_type = check_expression(ctx, store->value, scope);
+
+        mark_scope(ctx, node, scope);
+        if (address_type != MINIC_TYPE_INVALID &&
+            address_type != MINIC_TYPE_INT) {
+            diag_report(ctx->diagnostics, DIAG_SEMANTIC, store->address->span,
+                        "store 的地址必须是 int 类型");
+        }
+        if (value_type != MINIC_TYPE_INVALID && value_type != MINIC_TYPE_INT) {
+            diag_report(ctx->diagnostics, DIAG_SEMANTIC, store->value->span,
+                        "store 的值必须是 int 类型");
+        }
+        break;
+    }
+    case AST_PRINT_INT: {
+        AstPrintInt *print_int = (AstPrintInt *)node;
+        MinicType value_type = check_expression(ctx, print_int->value, scope);
+
+        mark_scope(ctx, node, scope);
+        if (value_type != MINIC_TYPE_INVALID && value_type != MINIC_TYPE_INT) {
+            diag_report(ctx->diagnostics, DIAG_SEMANTIC, print_int->value->span,
+                        "printi 的参数必须是 int 类型");
+        }
+        break;
+    }
+    case AST_PRINT_BOOL: {
+        AstPrintBool *print_bool = (AstPrintBool *)node;
+        MinicType value_type = check_expression(ctx, print_bool->value, scope);
+
+        mark_scope(ctx, node, scope);
+        if (value_type != MINIC_TYPE_INVALID && value_type != MINIC_TYPE_BOOL) {
+            diag_report(ctx->diagnostics, DIAG_SEMANTIC, print_bool->value->span,
+                        "printb 的参数必须是 bool 类型");
+        }
+        break;
+    }
     default:
         diag_report(ctx->diagnostics, DIAG_INTERNAL, node->span,
                     "语句位置出现非法节点");
@@ -398,9 +497,10 @@ static void check_statement(SemContext *ctx, AstNode *node, ScopeId scope)
     }
 }
 
-bool semantic_analyze(AstProgram *program,
-                      SemanticInfo **out_semantic,
-                      DiagnosticList *diagnostics)
+bool semantic_analyze_with_symbols(AstProgram *program,
+                                   SemanticInfo **out_semantic,
+                                   SymbolTable **out_symbols,
+                                   DiagnosticList *diagnostics)
 {
     Compilation *compilation;
     SemanticInfo *info;
@@ -408,6 +508,9 @@ bool semantic_analyze(AstProgram *program,
     uint64_t max_id;
     ScopeId root;
 
+    if (out_symbols != NULL) {
+        *out_symbols = NULL;
+    }
     if (out_semantic == NULL || program == NULL || diagnostics == NULL) {
         return false;
     }
@@ -466,12 +569,23 @@ bool semantic_analyze(AstProgram *program,
     info->root_scope = root;
     annotate(&ctx, &program->base, MINIC_TYPE_INVALID, 0, root);
     if (program->body != NULL) {
+        annotate(&ctx, &program->body->base, MINIC_TYPE_INVALID, 0, root);
         check_block_items(&ctx, program->body, root, true);
     }
 
+    if (!ctx.oom && out_symbols != NULL) {
+        *out_symbols = info->symbols;
+    }
     if (ctx.oom || diag_count(diagnostics) > 0) {
         return false;
     }
     *out_semantic = info;
     return true;
+}
+
+bool semantic_analyze(AstProgram *program,
+                      SemanticInfo **out_semantic,
+                      DiagnosticList *diagnostics)
+{
+    return semantic_analyze_with_symbols(program, out_semantic, NULL, diagnostics);
 }

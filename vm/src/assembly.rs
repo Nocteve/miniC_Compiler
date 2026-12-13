@@ -52,6 +52,14 @@ pub enum Instr {
     Printi(u32),
     /// printb r（课件兼容）
     Printb(u32),
+    /// readb r（从 stdin 读入一个字节，EOF 写 -1）
+    Readb(u32),
+    /// writeb r（向 stdout 原样写出一个字节，不追加换行）
+    Writeb(u32),
+    /// mload rAddr, rDst（按字地址从线性内存读 int32）
+    Mload(u32, u32),
+    /// mstore rValue, rAddr（按字地址向线性内存写 int32）
+    Mstore(u32, u32),
     /// halt
     Halt,
 }
@@ -80,6 +88,10 @@ impl Instr {
             Instr::Cjmp(..) => "cjmp",
             Instr::Printi(..) => "printi",
             Instr::Printb(..) => "printb",
+            Instr::Readb(..) => "readb",
+            Instr::Writeb(..) => "writeb",
+            Instr::Mload(..) => "mload",
+            Instr::Mstore(..) => "mstore",
             Instr::Halt => "halt",
         }
     }
@@ -306,6 +318,28 @@ fn parse_instruction(
         "printb" => {
             expect_count(1)?;
             Ok(Printb(parse_register(&raw_operands[0], line)?))
+        }
+        "readb" => {
+            expect_count(1)?;
+            Ok(Readb(parse_register(&raw_operands[0], line)?))
+        }
+        "writeb" => {
+            expect_count(1)?;
+            Ok(Writeb(parse_register(&raw_operands[0], line)?))
+        }
+        "mload" => {
+            expect_count(2)?;
+            Ok(Mload(
+                parse_register(&raw_operands[0], line)?,
+                parse_register(&raw_operands[1], line)?,
+            ))
+        }
+        "mstore" => {
+            expect_count(2)?;
+            Ok(Mstore(
+                parse_register(&raw_operands[0], line)?,
+                parse_register(&raw_operands[1], line)?,
+            ))
         }
         "halt" => {
             expect_count(0)?;
@@ -699,5 +733,74 @@ mod tests {
         )
         .expect("parse failed");
         assert_eq!(asm.variables.len(), 1);
+    }
+
+    #[test]
+    fn parses_io_and_memory_instructions() {
+        let asm = parse_assembly(
+            ".target cminus-reg-v1\nmain:\n    readb r1\n    writeb r1\n    mload r2, r3\n    mstore r3, r2\n    halt\n",
+        )
+        .expect("parse failed");
+        let instrs: Vec<&Instr> = asm
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Instr(instr) => Some(instr),
+                Entry::Label(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            instrs,
+            vec![
+                &Instr::Readb(1),
+                &Instr::Writeb(1),
+                &Instr::Mload(2, 3),
+                &Instr::Mstore(3, 2),
+                &Instr::Halt,
+            ]
+        );
+        assert_eq!(Instr::Readb(1).mnemonic(), "readb");
+        assert_eq!(Instr::Writeb(1).mnemonic(), "writeb");
+        assert_eq!(Instr::Mload(2, 3).mnemonic(), "mload");
+        assert_eq!(Instr::Mstore(3, 2).mnemonic(), "mstore");
+    }
+
+    #[test]
+    fn rejects_wrong_operand_count_for_io_and_memory_instructions() {
+        for body in [
+            "readb",
+            "readb r1, r2",
+            "writeb",
+            "writeb r1, r2",
+            "mload r1",
+            "mload r1, r2, r3",
+            "mstore r1",
+            "mstore r1, r2, r3",
+        ] {
+            let error = parse_assembly(&format!(
+                ".target cminus-reg-v1\nmain:\n    {body}\n    halt\n"
+            ))
+            .unwrap_err();
+            assert!(
+                error.message.contains("operand"),
+                "'{body}' should report operand count, got '{}'",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_non_register_operands_for_io_and_memory_instructions() {
+        for body in ["readb 5", "writeb x", "mload 1, r2", "mstore r1, r0"] {
+            let error = parse_assembly(&format!(
+                ".target cminus-reg-v1\nmain:\n    {body}\n    halt\n"
+            ))
+            .unwrap_err();
+            assert!(
+                error.message.contains("register"),
+                "'{body}' should report a register error, got '{}'",
+                error.message
+            );
+        }
     }
 }

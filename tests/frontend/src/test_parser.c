@@ -368,13 +368,14 @@ static void test_rejects_unsupported_statements(void) {
 }
 
 static void test_rejects_comma_declaration(void) {
-    /* ',' 不属于 MiniC 词法，在词法阶段即被拒绝 */
+    /* ',' 是词法合法的界符（store 使用），但声明不支持逗号分隔，
+     * 在语法阶段被拒绝 */
     ParseResult r = parse_string("int main() { int a, b; }");
-    CHECK(!r.lex.lex_ok);
+    CHECK(r.lex.lex_ok);
     CHECK(!r.parse_ok);
     CHECK(r.program == NULL);
-    CHECK(test_diag_count(&r.lex.diags, DIAG_LEXER) == 1);
-    CHECK(strstr(r.lex.diags.data[0].message, "非法字符") != NULL);
+    CHECK(test_diag_count(&r.lex.diags, DIAG_LEXER) == 0);
+    CHECK(test_diag_count(&r.lex.diags, DIAG_PARSER) >= 1);
     parse_result_free(&r);
 }
 
@@ -431,6 +432,127 @@ static void test_rejects_bad_entry(void) {
     }
 }
 
+static void test_builtin_io_syntax(void) {
+    /* 内建表达式 read_byte()/load 与内建语句 write_byte/store/printi/printb */
+    const char *src =
+        "int main()\n"
+        "{\n"
+        "    int a = read_byte();\n"
+        "    int addr = 1;\n"
+        "    write_byte(a + 1);\n"
+        "    store(addr, a * 2);\n"
+        "    a = load(addr);\n"
+        "    printi(a);\n"
+        "    printb(a > 0);\n"
+        "}\n";
+    ParseResult r = parse_string(src);
+    AstBlock *body;
+    AstDeclaration *decl_a;
+    AstStore *store;
+    AstAssign *assign;
+    CHECK(r.parse_ok);
+    body = r.program->body;
+    CHECK(body->count == 7);
+    decl_a = (AstDeclaration *)body->items[0];
+    CHECK(decl_a->base.kind == AST_DECLARATION);
+    CHECK(decl_a->init != NULL && decl_a->init->kind == AST_READ_BYTE);
+    /* 语句节点结构与表达式类型 */
+    CHECK(body->items[2]->kind == AST_WRITE_BYTE);
+    CHECK(((AstWriteByte *)body->items[2])->value->kind == AST_BINARY);
+    CHECK(body->items[3]->kind == AST_STORE);
+    store = (AstStore *)body->items[3];
+    CHECK(store->address->kind == AST_IDENTIFIER);
+    CHECK(store->value->kind == AST_BINARY);
+    assign = (AstAssign *)body->items[4];
+    CHECK(assign->base.kind == AST_ASSIGN);
+    CHECK(assign->value->kind == AST_LOAD);
+    CHECK(((AstLoad *)assign->value)->address->kind == AST_IDENTIFIER);
+    CHECK(body->items[5]->kind == AST_PRINT_INT);
+    CHECK(body->items[6]->kind == AST_PRINT_BOOL);
+    CHECK(((AstPrintBool *)body->items[6])->value->kind == AST_BINARY);
+    /* read_byte() 可作为子表达式参与运算 */
+    {
+        ParseResult r2 = parse_string("int main() { int x = read_byte() + load(1); }");
+        AstDeclaration *decl;
+        AstBinary *sum;
+        CHECK(r2.parse_ok);
+        decl = (AstDeclaration *)r2.program->body->items[0];
+        sum = (AstBinary *)decl->init;
+        CHECK(sum->base.kind == AST_BINARY && sum->op == AST_BIN_ADD);
+        CHECK(sum->lhs->kind == AST_READ_BYTE);
+        CHECK(sum->rhs->kind == AST_LOAD);
+        parse_result_free(&r2);
+    }
+    parse_result_free(&r);
+}
+
+static void test_builtin_names_without_paren_are_identifiers(void) {
+    /* 内建名后无 "(" 时仍是普通标识符：可声明、可引用 */
+    const char *src =
+        "int main()\n"
+        "{\n"
+        "    int load = 1;\n"
+        "    int read_byte = 2;\n"
+        "    int x = load + read_byte;\n"
+        "    load = read_byte;\n"
+        "}\n";
+    ParseResult r = parse_string(src);
+    AstBlock *body;
+    AstBinary *sum;
+    AstAssign *assign;
+    CHECK(r.parse_ok);
+    body = r.program->body;
+    sum = (AstBinary *)((AstDeclaration *)body->items[2])->init;
+    CHECK(sum->base.kind == AST_BINARY);
+    CHECK(sum->lhs->kind == AST_IDENTIFIER);
+    CHECK(sum->rhs->kind == AST_IDENTIFIER);
+    assign = (AstAssign *)body->items[3];
+    CHECK(assign->value->kind == AST_IDENTIFIER);
+    parse_result_free(&r);
+}
+
+static void test_builtin_io_errors(void) {
+    /* write_byte 缺参数、store 缺逗号、read_byte 带参数、printi 缺分号 */
+    ParseResult r1 = parse_string("int main() { write_byte(); }");
+    CHECK(!r1.parse_ok);
+    parse_result_free(&r1);
+
+    {
+        ParseResult r2 = parse_string("int main() { store(1); }");
+        CHECK(!r2.parse_ok);
+        parse_result_free(&r2);
+    }
+    {
+        ParseResult r3 = parse_string("int main() { int x = read_byte(1); }");
+        CHECK(!r3.parse_ok);
+        parse_result_free(&r3);
+    }
+    {
+        ParseResult r4 = parse_string("int main() { printi(1) }");
+        CHECK(!r4.parse_ok);
+        parse_result_free(&r4);
+    }
+    /* 内建表达式不能单独作为语句 */
+    {
+        ParseResult r5 = parse_string("int main() { read_byte(); }");
+        CHECK(!r5.parse_ok);
+        parse_result_free(&r5);
+    }
+}
+
+static void test_non_keyword_identifier_assign_allowed(void) {
+    ParseResult r = parse_string(
+        "int main() {\n"
+        "    int print = 1;\n"
+        "    print = print + 2;\n"
+        "}\n");
+    CHECK(r.parse_ok);
+    CHECK(r.program != NULL);
+    CHECK(r.program->body->count == 2);
+    CHECK(r.program->body->items[1]->kind == AST_ASSIGN);
+    parse_result_free(&r);
+}
+
 static void test_parse_error_stops_before_semantic_stage(void) {
     /* 词法失败时不得进行语法分析（规格 4.1 节） */
     LexResult lex = lex_string("int a = 1 @ 2;");
@@ -460,4 +582,8 @@ REGISTER_TEST(test_rejects_comma_declaration)
 REGISTER_TEST(test_rejects_expression_statement)
 REGISTER_TEST(test_rejects_chained_assignment)
 REGISTER_TEST(test_rejects_bad_entry)
+REGISTER_TEST(test_non_keyword_identifier_assign_allowed)
+REGISTER_TEST(test_builtin_io_syntax)
+REGISTER_TEST(test_builtin_names_without_paren_are_identifiers)
+REGISTER_TEST(test_builtin_io_errors)
 REGISTER_TEST(test_parse_error_stops_before_semantic_stage)

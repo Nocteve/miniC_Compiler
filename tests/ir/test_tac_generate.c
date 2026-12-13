@@ -57,6 +57,29 @@ static void test_binary_and_copy(void) {
     free(tac);
 }
 
+static void test_bool_equality(void) {
+    AstNode *items[] = {
+        ir_decl("a", MINIC_TYPE_BOOL, ir_bool(true)),
+        ir_decl("b", MINIC_TYPE_BOOL, ir_bool(false)),
+        ir_decl("same", MINIC_TYPE_BOOL,
+                ir_binary(AST_BIN_EQ, ir_var("a", MINIC_TYPE_BOOL),
+                          ir_var("b", MINIC_TYPE_BOOL))),
+        ir_decl("different", MINIC_TYPE_BOOL,
+                ir_binary(AST_BIN_NE, ir_var("a", MINIC_TYPE_BOOL),
+                          ir_var("b", MINIC_TYPE_BOOL))),
+    };
+    TacProgram *tac = generate_ok(ir_program(ir_block(items, 4)));
+    if (!tac)
+        return;
+    CHECK(tac->temporary_count == 2);
+    CHECK(tac->temporary_types[0] == MINIC_TYPE_BOOL);
+    CHECK(tac->temporary_types[1] == MINIC_TYPE_BOOL);
+    CHECK(tac->instructions[2].operator == TAC_OP_EQ);
+    CHECK(tac->instructions[4].operator == TAC_OP_NE);
+    tac_program_destroy(tac);
+    free(tac);
+}
+
 static void test_evaluation_order(void) {
     /* int a = 1; int b = 2; int c = a + b * 2; —— 先左后右 */
     AstNode *items[] = {
@@ -347,6 +370,69 @@ static void test_error_positions(void) {
     free(tac);
 }
 
+static void test_builtin_io_generation(void) {
+    /* 字节控制台与内存访问内建的 TAC 形状：
+     * int a = read_byte(); int addr = 1;
+     * write_byte(a + 1); store(addr, a * 2);
+     * a = load(addr); printi(a); printb(a > 0); */
+    AstNode *items[] = {
+        ir_decl("a", MINIC_TYPE_INT, ir_read_byte()),
+        ir_decl("addr", MINIC_TYPE_INT, ir_int(1)),
+        ir_write_byte(ir_binary(AST_BIN_ADD,
+                                ir_var("a", MINIC_TYPE_INT), ir_int(1))),
+        ir_store(ir_var("addr", MINIC_TYPE_INT),
+                 ir_binary(AST_BIN_MUL, ir_var("a", MINIC_TYPE_INT),
+                           ir_int(2))),
+        ir_assign("a", ir_load(ir_var("addr", MINIC_TYPE_INT))),
+        ir_print_int(ir_var("a", MINIC_TYPE_INT)),
+        ir_print_bool(ir_binary(AST_BIN_GT, ir_var("a", MINIC_TYPE_INT),
+                                ir_int(0))),
+    };
+    TacProgram *tac = generate_ok(ir_program(ir_block(items, 7)));
+    if (!tac)
+        return;
+    char *text = ir_tac_text(tac);
+    CHECK_STR_EQ("t1 = ReadByte()\n"
+                 "v1 = t1\n"
+                 "v2 = 1\n"
+                 "t2 = v1 + 1\n"
+                 "WriteByte(t2)\n"
+                 "t3 = v1 * 2\n"
+                 "StoreMem(v2, t3)\n"
+                 "t4 = LoadMem(v2)\n"
+                 "v1 = t4\n"
+                 "PrintInt(v1)\n"
+                 "t5 = v1 > 0\n"
+                 "PrintBool(t5)\n",
+                 text);
+    free(text);
+    CHECK(tac->temporary_count == 5);
+    tac_program_destroy(tac);
+    free(tac);
+}
+
+static void test_builtin_io_error_positions(void) {
+    /* 内建语句生成的指令继承语句源位置 */
+    AstNode *stmt = ir_write_byte(ir_var("a", MINIC_TYPE_INT));
+    AstNode *items[] = {
+        ir_decl("a", MINIC_TYPE_INT, ir_int(7)),
+        stmt,
+    };
+    ir_set_span(stmt, 3, 5, 13);
+    TacProgram *tac = generate_ok(ir_program(ir_block(items, 2)));
+    if (!tac)
+        return;
+    const TacInstruction *write_insn = NULL;
+    for (size_t i = 0; i < tac->instruction_count; i++) {
+        if (tac->instructions[i].opcode == TAC_INSN_WRITE_BYTE)
+            write_insn = &tac->instructions[i];
+    }
+    CHECK(write_insn != NULL);
+    CHECK(write_insn->span.line == 3 && write_insn->span.column == 5);
+    tac_program_destroy(tac);
+    free(tac);
+}
+
 static void test_validation_rejects_bad_program(void) {
     IrTacBuilder builder;
     ir_tac_init(&builder);
@@ -360,9 +446,62 @@ static void test_validation_rejects_bad_program(void) {
     ir_tac_destroy(&builder);
 }
 
+static void test_validation_builtin_io_types(void) {
+    /* PrintBool/StoreMem/LoadMem 的操作数与结果类型受校验约束 */
+    {
+        IrTacBuilder builder;
+        ir_tac_init(&builder);
+        TacOperand bool_var = ir_tac_var(&builder, MINIC_TYPE_BOOL);
+        TacOperand int_var = ir_tac_var(&builder, MINIC_TYPE_INT);
+        TacOperand bool_temp = ir_tac_temp(&builder, MINIC_TYPE_BOOL);
+        DiagnosticList diagnostics;
+
+        ir_tac_emit(&builder, TAC_INSN_PRINT_BOOL, 0, int_var,
+                    TAC_NO_OPERAND, TAC_NO_OPERAND, TAC_NO_OPERAND, ir_span());
+        ir_tac_emit(&builder, TAC_INSN_STORE_MEM, 0, bool_var, int_var,
+                    TAC_NO_OPERAND, TAC_NO_OPERAND, ir_span());
+        ir_tac_emit(&builder, TAC_INSN_LOAD_MEM, 0, int_var,
+                    TAC_NO_OPERAND, TAC_NO_OPERAND, bool_temp, ir_span());
+
+        ir_diag_init(&diagnostics);
+        CHECK(!tac_validate(&builder.prog, &diagnostics));
+        CHECK(diag_count(&diagnostics) == 3);
+        ir_tac_destroy(&builder);
+    }
+    /* 类型匹配的内建指令通过校验 */
+    {
+        IrTacBuilder builder;
+        ir_tac_init(&builder);
+        TacOperand bool_var = ir_tac_var(&builder, MINIC_TYPE_BOOL);
+        TacOperand int_var = ir_tac_var(&builder, MINIC_TYPE_INT);
+        TacOperand int_temp = ir_tac_temp(&builder, MINIC_TYPE_INT);
+        DiagnosticList diagnostics;
+
+        ir_tac_emit(&builder, TAC_INSN_READ_BYTE, 0,
+                    TAC_NO_OPERAND, TAC_NO_OPERAND, TAC_NO_OPERAND,
+                    int_temp, ir_span());
+        ir_tac_emit(&builder, TAC_INSN_WRITE_BYTE, 0, int_var,
+                    TAC_NO_OPERAND, TAC_NO_OPERAND, TAC_NO_OPERAND, ir_span());
+        ir_tac_emit(&builder, TAC_INSN_LOAD_MEM, 0, int_var,
+                    TAC_NO_OPERAND, TAC_NO_OPERAND, int_temp, ir_span());
+        ir_tac_emit(&builder, TAC_INSN_STORE_MEM, 0, int_var, int_temp,
+                    TAC_NO_OPERAND, TAC_NO_OPERAND, ir_span());
+        ir_tac_emit(&builder, TAC_INSN_PRINT_INT, 0, int_var,
+                    TAC_NO_OPERAND, TAC_NO_OPERAND, TAC_NO_OPERAND, ir_span());
+        ir_tac_emit(&builder, TAC_INSN_PRINT_BOOL, 0, bool_var,
+                    TAC_NO_OPERAND, TAC_NO_OPERAND, TAC_NO_OPERAND, ir_span());
+
+        ir_diag_init(&diagnostics);
+        CHECK(tac_validate(&builder.prog, &diagnostics));
+        CHECK(diag_count(&diagnostics) == 0);
+        ir_tac_destroy(&builder);
+    }
+}
+
 int main(void) {
     test_default_initialization();
     test_binary_and_copy();
+    test_bool_equality();
     test_evaluation_order();
     test_if_else();
     test_if_without_else();
@@ -374,6 +513,9 @@ int main(void) {
     test_shadow_init_uses_outer();
     test_unary();
     test_error_positions();
+    test_builtin_io_generation();
+    test_builtin_io_error_positions();
+    test_validation_builtin_io_types();
     test_validation_rejects_bad_program();
     return ir_test_summary() ? 1 : 0;
 }

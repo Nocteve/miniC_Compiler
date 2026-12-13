@@ -464,12 +464,197 @@ static void test_bool_constant_and_backend_metadata(void)
     free(target);
 }
 
+/* 程序 3：字节控制台与内存访问指令 readb/writeb/mload/mstore 及
+ * printi/printb 的映射、操作数物化与 TAC/源位置标注。 */
+static void test_program3(const char *work_dir)
+{
+    TacVariable variables[] = {
+        make_var(1, "a", MINIC_TYPE_INT, 1, true, 2),
+    };
+    TacInstruction instructions[8];
+    TacProgram tac;
+    MinicType temp_types[] = {MINIC_TYPE_INT, MINIC_TYPE_INT, MINIC_TYPE_INT};
+    TargetProgram *target = NULL;
+    DiagnosticList diagnostics;
+    char asm_path[512];
+    char map_path[512];
+    size_t i;
+
+    memset(&diagnostics, 0, sizeof(diagnostics));
+
+    instructions[0] = make_instr(1, TAC_INSN_CONST, 10);
+    instructions[0].span.file = "test3.mc";
+    instructions[0].result = var_op(1);
+    instructions[0].op1 = const_int(6);
+
+    instructions[1] = make_instr(2, TAC_INSN_READ_BYTE, 11);
+    instructions[1].span.file = "test3.mc";
+    instructions[1].result = temp_op(0); /* t1 */
+
+    instructions[2] = make_instr(3, TAC_INSN_WRITE_BYTE, 12);
+    instructions[2].span.file = "test3.mc";
+    instructions[2].op1 = temp_op(0);
+
+    instructions[3] = make_instr(4, TAC_INSN_LOAD_MEM, 13);
+    instructions[3].span.file = "test3.mc";
+    instructions[3].op1 = const_int(4);
+    instructions[3].result = temp_op(1); /* t2 */
+
+    instructions[4] = make_instr(5, TAC_INSN_BINARY, 14);
+    instructions[4].span.file = "test3.mc";
+    instructions[4].result = temp_op(2); /* t3 */
+    instructions[4].operator = TAC_OP_ADD;
+    instructions[4].op1 = temp_op(1);
+    instructions[4].op2 = var_op(1);
+
+    instructions[5] = make_instr(6, TAC_INSN_STORE_MEM, 15);
+    instructions[5].span.file = "test3.mc";
+    instructions[5].op1 = const_int(4);
+    instructions[5].op2 = temp_op(2);
+
+    instructions[6] = make_instr(7, TAC_INSN_PRINT_INT, 16);
+    instructions[6].span.file = "test3.mc";
+    instructions[6].op1 = temp_op(2);
+
+    instructions[7] = make_instr(8, TAC_INSN_PRINT_BOOL, 17);
+    instructions[7].span.file = "test3.mc";
+    instructions[7].op1 = const_bool(1);
+
+    variables[0].declaration_span.file = "test3.mc";
+
+    memset(&tac, 0, sizeof(tac));
+    tac.instructions = instructions;
+    tac.instruction_count = 8;
+    tac.variables = variables;
+    tac.variable_count = 1;
+    tac.temporary_types = temp_types;
+    tac.temporary_count = 3;
+
+    CHECK(codegen_generate_reg(&tac, NULL, &target, &diagnostics));
+    CHECK(shim_count == 0);
+    CHECK(target != NULL);
+    if (target == NULL)
+        return;
+
+    CHECK(target->instruction_count == 15);
+    CHECK(target->instructions[0].opcode == TARGET_OP_LABEL);
+    CHECK(target->instructions[target->instruction_count - 1].opcode ==
+          TARGET_OP_HALT);
+
+    /* readb r1（t1 固定寄存器）与 writeb r1 */
+    CHECK(target->instructions[3].opcode == TARGET_OP_READB);
+    CHECK(strcmp(target->instructions[3].operands[0].text, "r1") == 0);
+    CHECK(target->instructions[4].opcode == TARGET_OP_WRITEB);
+    CHECK(strcmp(target->instructions[4].operands[0].text, "r1") == 0);
+
+    /* 常量地址 4 物化到辅助寄存器 r4 后 mload r4, r2 */
+    {
+        size_t mload_index = 0;
+        bool found_mload = false;
+        for (i = 0; i < target->instruction_count; i++) {
+            if (target->instructions[i].opcode == TARGET_OP_MLOAD) {
+                mload_index = i;
+                found_mload = true;
+            }
+        }
+        CHECK(found_mload);
+        CHECK(strcmp(target->instructions[mload_index].operands[0].text, "r4") == 0);
+        CHECK(strcmp(target->instructions[mload_index].operands[1].text, "r2") == 0);
+    }
+
+    /* mstore r3, r4：值寄存器在前、地址寄存器在后 */
+    {
+        size_t mstore_index = 0;
+        bool found_mstore = false;
+        for (i = 0; i < target->instruction_count; i++) {
+            if (target->instructions[i].opcode == TARGET_OP_MSTORE) {
+                mstore_index = i;
+                found_mstore = true;
+            }
+        }
+        CHECK(found_mstore);
+        CHECK(strcmp(target->instructions[mstore_index].operands[0].text, "r3") == 0);
+        CHECK(strcmp(target->instructions[mstore_index].operands[1].text, "r4") == 0);
+    }
+
+    /* printi r3；printb 的常量物化为 movn 1, r4 后 printb r4 */
+    {
+        size_t printi_index = 0, printb_index = 0;
+        bool found_printi = false, found_printb = false;
+        for (i = 0; i < target->instruction_count; i++) {
+            if (target->instructions[i].opcode == TARGET_OP_PRINTI) {
+                printi_index = i;
+                found_printi = true;
+            }
+            if (target->instructions[i].opcode == TARGET_OP_PRINTB) {
+                printb_index = i;
+                found_printb = true;
+            }
+        }
+        CHECK(found_printi && found_printb);
+        CHECK(strcmp(target->instructions[printi_index].operands[0].text, "r3") == 0);
+        CHECK(target->instructions[printb_index - 1].opcode == TARGET_OP_MOVN);
+        CHECK(strcmp(target->instructions[printb_index].operands[0].text, "r4") == 0);
+    }
+
+    /* 每条目标指令携带 TAC 编号与源位置 */
+    for (i = 1; i + 1 < target->instruction_count; i++) {
+        CHECK(target->instructions[i].has_tac_id);
+        CHECK(target->instructions[i].has_span);
+    }
+
+    join_path(asm_path, sizeof(asm_path), work_dir, "program3.asm");
+    join_path(map_path, sizeof(map_path), work_dir, "program3.map.json");
+    CHECK(target_write_asm(target, asm_path));
+    CHECK(target_write_map(target, map_path));
+
+    target_program_destroy(target);
+    free(target);
+}
+
+static void test_long_identifier_not_truncated(void)
+{
+    const char *long_name =
+        "very_long_identifier_name_that_exceeds_sixty_four_bytes_without_truncation_01";
+    TacVariable variables[] = {
+        make_var(1, long_name, MINIC_TYPE_INT, 1, true, 2),
+    };
+    TacInstruction instructions[1];
+    TacProgram tac;
+    TargetProgram *target = NULL;
+    DiagnosticList diagnostics;
+
+    memset(&diagnostics, 0, sizeof(diagnostics));
+    instructions[0] = make_instr(1, TAC_INSN_CONST, 2);
+    instructions[0].span.file = "long_id.mc";
+    instructions[0].result = var_op(1);
+    instructions[0].op1 = const_int(42);
+    variables[0].declaration_span.file = "long_id.mc";
+
+    memset(&tac, 0, sizeof(tac));
+    tac.instructions = instructions;
+    tac.instruction_count = 1;
+    tac.variables = variables;
+    tac.variable_count = 1;
+
+    CHECK(codegen_generate_reg(&tac, NULL, &target, &diagnostics));
+    CHECK(target != NULL);
+    if (target != NULL) {
+        CHECK(target->variable_count == 1);
+        CHECK(strcmp(target->variables[0].source_name, long_name) == 0);
+        target_program_destroy(target);
+        free(target);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *work_dir = argc > 1 ? argv[1] : ".";
     test_program1(work_dir);
     test_program2(work_dir);
     test_bool_constant_and_backend_metadata();
+    test_program3(work_dir);
+    test_long_identifier_not_truncated();
     printf("codegen unit tests: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

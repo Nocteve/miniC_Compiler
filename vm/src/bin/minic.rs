@@ -84,8 +84,12 @@ fn run_command(program: &str, args: &[String], module: &str) -> Result<(), (Stri
     }
 }
 
-/// 在结果目录中定位目标汇编：优先 <源文件主干>.asm，否则取第一个 .asm。
+/// 在结果目录中定位目标汇编：优先 program.asm，其次 <源文件主干>.asm，最后取第一个 .asm。
 fn find_assembly(out_dir: &Path, input: &Path) -> Option<PathBuf> {
+    let default_asm = out_dir.join("program.asm");
+    if default_asm.is_file() {
+        return Some(default_asm);
+    }
     let stem = input.file_stem()?.to_string_lossy().into_owned();
     let preferred = out_dir.join(format!("{stem}.asm"));
     if preferred.is_file() {
@@ -106,8 +110,8 @@ fn find_assembly(out_dir: &Path, input: &Path) -> Option<PathBuf> {
 fn generate_report(
     out_dir: &Path,
     input: &Path,
-    asm_path: &Path,
-    result_path: &Path,
+    asm_path: Option<&Path>,
+    result_path: Option<&Path>,
     no_opt: bool,
 ) {
     const CSS: &str = r##"
@@ -199,7 +203,14 @@ footer{margin-top:36px;text-align:center;color:var(--muted);font-size:12.5px}
 })();
 "#;
 
-    let result_text = read_text(result_path);
+    let errors_text = read_text(&out_dir.join("errors.json"));
+    let compile_errors = errors_text
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|value| value.get("errors").and_then(|arr| arr.as_array()).cloned())
+        .unwrap_or_default();
+
+    let result_text = result_path.and_then(read_text);
     let result_json = result_text
         .as_deref()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
@@ -227,7 +238,7 @@ footer{margin-top:36px;text-align:center;color:var(--muted);font-size:12.5px}
 
     let opt_stats = read_text(&out_dir.join("program.opt.json"))
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-    let asm_text = read_text(asm_path);
+    let asm_text = asm_path.and_then(read_text);
     let asm_instructions = asm_text
         .as_deref()
         .map(|text| text.lines().filter(|line| !line.trim().is_empty()).count());
@@ -296,10 +307,14 @@ footer{margin-top:36px;text-align:center;color:var(--muted);font-size:12.5px}
     html.push_str("</div>\n</nav>\n<div class=\"wrap\">\n");
 
     html.push_str("<section class=\"card\" id=\"overview\">\n<h2>总览</h2>\n");
-    let (status_badge, status_class) = match exec_ok {
-        Some(true) => ("执行成功", "ok"),
-        Some(false) => ("执行失败", "err"),
-        None => ("未执行", "err"),
+    let (status_badge, status_class) = if !compile_errors.is_empty() {
+        ("编译失败", "err")
+    } else {
+        match exec_ok {
+            Some(true) => ("执行成功", "ok"),
+            Some(false) => ("执行失败", "err"),
+            None => ("未执行", "err"),
+        }
     };
     html.push_str("<div class=\"stats\">\n");
     push_stat(
@@ -327,7 +342,19 @@ footer{margin-top:36px;text-align:center;color:var(--muted);font-size:12.5px}
         &asm_instructions.map_or_else(|| "—".to_string(), |n| n.to_string()),
         "目标汇编非空行",
     );
-    html.push_str("</div>\n</section>\n");
+    html.push_str("</div>\n");
+    if !compile_errors.is_empty() {
+        html.push_str(&compile_errors_html(&compile_errors));
+        if let Some(text) = &errors_text {
+            push_details(
+                &mut html,
+                "原始编译错误 JSON（errors.json）",
+                false,
+                &numbered_code(&pretty_json(text)),
+            );
+        }
+    }
+    html.push_str("</section>\n");
 
     if let Some(source_text) = read_text(input) {
         push_section(&mut html, "sec-source", "阶段 1", "源程序");
@@ -475,23 +502,25 @@ footer{margin-top:36px;text-align:center;color:var(--muted);font-size:12.5px}
             &numbered_code(&pretty_json(text)),
         );
     }
-    let stem = asm_path.file_stem().unwrap_or_default().to_string_lossy();
-    if let Some(trace_text) = read_text(&out_dir.join(format!("{stem}.trace.jsonl"))) {
-        const TRACE_LIMIT: usize = 500;
-        let lines: Vec<&str> = trace_text.lines().take(TRACE_LIMIT).collect();
-        let mut body = numbered_code(&lines.join("\n"));
-        if trace_text.lines().count() > TRACE_LIMIT {
-            body.push_str(&format!(
-                "<p class=\"muted\">仅显示前 {TRACE_LIMIT} 条轨迹，完整内容见 {}.trace.jsonl。</p>",
-                escape_html(&stem)
-            ));
+    if let Some(asm_path) = asm_path {
+        let stem = asm_path.file_stem().unwrap_or_default().to_string_lossy();
+        if let Some(trace_text) = read_text(&out_dir.join(format!("{stem}.trace.jsonl"))) {
+            const TRACE_LIMIT: usize = 500;
+            let lines: Vec<&str> = trace_text.lines().take(TRACE_LIMIT).collect();
+            let mut body = numbered_code(&lines.join("\n"));
+            if trace_text.lines().count() > TRACE_LIMIT {
+                body.push_str(&format!(
+                    "<p class=\"muted\">仅显示前 {TRACE_LIMIT} 条轨迹，完整内容见 {}.trace.jsonl。</p>",
+                    escape_html(&stem)
+                ));
+            }
+            push_details(
+                &mut html,
+                &format!("执行轨迹 trace（{} 条）", trace_text.lines().count()),
+                false,
+                &body,
+            );
         }
-        push_details(
-            &mut html,
-            &format!("执行轨迹 trace（{} 条）", trace_text.lines().count()),
-            false,
-            &body,
-        );
     }
     html.push_str("</section>\n");
 
@@ -603,6 +632,55 @@ fn variables_table_html(variables: &[serde_json::Value]) -> String {
         ));
     }
     html.push_str("</tbody></table>\n");
+    html
+}
+
+fn compile_errors_html(errors: &[serde_json::Value]) -> String {
+    let mut html = String::new();
+    for item in errors {
+        let stage = item
+            .get("stage")
+            .and_then(|value| value.as_str())
+            .unwrap_or("unknown");
+        let label = match stage {
+            "lexer" => "词法错误",
+            "parser" => "语法错误",
+            "semantic" => "语义错误",
+            "ir" => "IR 错误",
+            "target" => "目标代码错误",
+            _ => "编译错误",
+        };
+        let message = item
+            .get("message")
+            .and_then(|value| value.as_str())
+            .unwrap_or("未知错误");
+        html.push_str(&format!(
+            "<div class=\"alert\"><strong>{}（{}）</strong>：{}",
+            label,
+            escape_html(stage),
+            escape_html(message)
+        ));
+        if let Some(span) = item.get("span") {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(file) = span.get("file").and_then(|value| value.as_str()) {
+                parts.push(file.to_string());
+            }
+            if let Some(line) = span.get("line").and_then(|value| value.as_u64()) {
+                let mut position = format!("第 {line} 行");
+                if let Some(column) = span.get("column").and_then(|value| value.as_u64()) {
+                    position.push_str(&format!("，第 {column} 列"));
+                }
+                parts.push(position);
+            }
+            if !parts.is_empty() {
+                html.push_str(&format!(
+                    "<div class=\"loc\">源位置：{}</div>",
+                    escape_html(&parts.join(" · "))
+                ));
+            }
+        }
+        html.push_str("</div>\n");
+    }
     html
 }
 
@@ -758,6 +836,7 @@ fn main() -> ExitCode {
     }
     if let Err((message, code)) = run_command(&minicc_path, &compile_args, "minicc") {
         eprintln!("minic: [minicc] {message}");
+        generate_report(&out_dir_path, &input_path, None, None, no_opt);
         return code;
     }
 
@@ -790,11 +869,23 @@ fn main() -> ExitCode {
     vm_args.push(trace_path.to_string_lossy().into_owned());
     if let Err((message, code)) = run_command(&minivm_path, &vm_args, "minivm") {
         eprintln!("minic: [minivm] {message}");
-        generate_report(&out_dir_path, &input_path, &asm_path, &result_path, no_opt);
+        generate_report(
+            &out_dir_path,
+            &input_path,
+            Some(asm_path.as_path()),
+            Some(result_path.as_path()),
+            no_opt,
+        );
         return code;
     }
 
     // 3. 汇总展示页
-    generate_report(&out_dir_path, &input_path, &asm_path, &result_path, no_opt);
+    generate_report(
+        &out_dir_path,
+        &input_path,
+        Some(asm_path.as_path()),
+        Some(result_path.as_path()),
+        no_opt,
+    );
     ExitCode::SUCCESS
 }

@@ -95,7 +95,7 @@ void target_program_init(TargetProgram *program)
         return;
     memset(program, 0, sizeof(*program));
     snprintf(program->target_name, sizeof(program->target_name), "%s", TARGET_NAME);
-    program->source_file[0] = '\0';
+    program->source_file = NULL;
 }
 
 void target_program_destroy(TargetProgram *program)
@@ -103,10 +103,13 @@ void target_program_destroy(TargetProgram *program)
     size_t i;
     if (program == NULL)
         return;
+    free(program->source_file);
     for (i = 0; i < program->variable_decl_count; i++)
         free(program->variable_decls[i]);
     free(program->variable_decls);
     free(program->instructions);
+    for (i = 0; i < program->variable_count; i++)
+        free(program->variables[i].source_name);
     free(program->variables);
     free(program->temp_regs);
     target_program_init(program);
@@ -167,11 +170,12 @@ static bool append_variable_info(TargetProgram *program, const char *ir_name,
         program->variables = grown;
         program->variable_capacity = capacity;
     }
-    slot = &program->variables[program->variable_count++];
+    slot = &program->variables[program->variable_count];
     memset(slot, 0, sizeof(*slot));
     snprintf(slot->ir_name, sizeof(slot->ir_name), "%s", ir_name);
-    if (source_name != NULL)
-        snprintf(slot->source_name, sizeof(slot->source_name), "%s", source_name);
+    slot->source_name = dup_string(source_name != NULL ? source_name : "");
+    if (slot->source_name == NULL)
+        return false;
     snprintf(slot->type_name, sizeof(slot->type_name), "%s", minic_type_text(type));
     slot->scope_id = scope_id;
     slot->main_outer = main_outer;
@@ -180,6 +184,7 @@ static bool append_variable_info(TargetProgram *program, const char *ir_name,
         slot->declaration_span = *decl_span;
         slot->has_declaration_span = true;
     }
+    program->variable_count++;
     return true;
 }
 
@@ -572,6 +577,119 @@ static bool translate_cjmp(RegAllocator *allocator, TargetProgram *program,
     return emit(program, TARGET_OP_CJMP, ops, 3, tac_id, &instruction->span);
 }
 
+/*
+ * 单操作数副作用指令（WriteByte/PrintInt/PrintBool）：
+ * 操作数物化到寄存器后发出对应目标指令。
+ */
+static bool translate_unary_effect(RegAllocator *allocator, TargetProgram *program,
+                                   const TacInstruction *instruction,
+                                   TargetOpcode opcode,
+                                   DiagnosticList *diagnostics)
+{
+    int64_t tac_id = (int64_t)instruction->instruction_id;
+    uint32_t src_reg;
+    TargetOperand ops[1];
+
+    if (!materialize_operand(allocator, program, &instruction->op1, &src_reg,
+                             tac_id, &instruction->span, diagnostics))
+        return false;
+    ops[0] = make_reg_operand(src_reg);
+    return emit(program, opcode, ops, 1, tac_id, &instruction->span);
+}
+
+/* ReadByte：结果为临时变量时直接写入其固定寄存器；为源变量时先入辅助寄存器再 store。 */
+static bool translate_read_byte(RegAllocator *allocator, TargetProgram *program,
+                                const TacInstruction *instruction,
+                                DiagnosticList *diagnostics)
+{
+    int64_t tac_id = (int64_t)instruction->instruction_id;
+    const TacOperand *result = &instruction->result;
+    TargetOperand ops[1];
+
+    if (destination_is_temp(result)) {
+        ops[0] = make_reg_operand(result->as.index + 1);
+        return emit(program, TARGET_OP_READB, ops, 1, tac_id,
+                    &instruction->span);
+    }
+    if (result->kind == TAC_OPERAND_VARIABLE) {
+        uint32_t reg = alloc_aux_reg(allocator);
+        char name[TARGET_TEXT_LEN];
+        TargetOperand store_ops[2];
+        format_variable_name(name, sizeof(name), result->as.index);
+        ops[0] = make_reg_operand(reg);
+        if (!emit(program, TARGET_OP_READB, ops, 1, tac_id, &instruction->span))
+            return false;
+        store_ops[0] = make_reg_operand(reg);
+        store_ops[1] = make_var_operand(name);
+        return emit(program, TARGET_OP_STORE, store_ops, 2, tac_id,
+                    &instruction->span);
+    }
+    report_diag(diagnostics, DIAG_INTERNAL, &instruction->span,
+                "read byte result is neither variable nor temporary");
+    return false;
+}
+
+/* LoadMem a, x：地址物化后执行 mload rAddr, rDst。 */
+static bool translate_load_mem(RegAllocator *allocator, TargetProgram *program,
+                               const TacInstruction *instruction,
+                               DiagnosticList *diagnostics)
+{
+    int64_t tac_id = (int64_t)instruction->instruction_id;
+    const TacOperand *result = &instruction->result;
+    uint32_t addr_reg, dest_reg;
+    TargetOperand ops[2];
+
+    if (!materialize_operand(allocator, program, &instruction->op1, &addr_reg,
+                             tac_id, &instruction->span, diagnostics))
+        return false;
+
+    if (destination_is_temp(result)) {
+        dest_reg = result->as.index + 1;
+    } else if (result->kind == TAC_OPERAND_VARIABLE) {
+        dest_reg = alloc_aux_reg(allocator);
+    } else {
+        report_diag(diagnostics, DIAG_INTERNAL, &instruction->span,
+                    "load memory result is neither variable nor temporary");
+        return false;
+    }
+
+    ops[0] = make_reg_operand(addr_reg);
+    ops[1] = make_reg_operand(dest_reg);
+    if (!emit(program, TARGET_OP_MLOAD, ops, 2, tac_id, &instruction->span))
+        return false;
+
+    if (result->kind == TAC_OPERAND_VARIABLE) {
+        TargetOperand store_ops[2];
+        char name[TARGET_TEXT_LEN];
+        format_variable_name(name, sizeof(name), result->as.index);
+        store_ops[0] = make_reg_operand(dest_reg);
+        store_ops[1] = make_var_operand(name);
+        return emit(program, TARGET_OP_STORE, store_ops, 2, tac_id,
+                    &instruction->span);
+    }
+    return true;
+}
+
+/* StoreMem a, x：地址与值分别物化，发出 mstore rValue, rAddr。 */
+static bool translate_store_mem(RegAllocator *allocator, TargetProgram *program,
+                                const TacInstruction *instruction,
+                                DiagnosticList *diagnostics)
+{
+    int64_t tac_id = (int64_t)instruction->instruction_id;
+    uint32_t addr_reg, value_reg;
+    TargetOperand ops[2];
+
+    if (!materialize_operand(allocator, program, &instruction->op1, &addr_reg,
+                             tac_id, &instruction->span, diagnostics))
+        return false;
+    if (!materialize_operand(allocator, program, &instruction->op2, &value_reg,
+                             tac_id, &instruction->span, diagnostics))
+        return false;
+    ops[0] = make_reg_operand(value_reg);
+    ops[1] = make_reg_operand(addr_reg);
+    return emit(program, TARGET_OP_MSTORE, ops, 2, tac_id, &instruction->span);
+}
+
 static bool translate_instruction(RegAllocator *allocator, TargetProgram *program,
                                   const TacInstruction *instruction,
                                   DiagnosticList *diagnostics)
@@ -601,6 +719,21 @@ static bool translate_instruction(RegAllocator *allocator, TargetProgram *progra
         format_label_name(label_name, sizeof(label_name), instruction->op1.as.index);
         ops[0] = make_label_operand(label_name);
         return emit(program, TARGET_OP_LABEL, ops, 1, tac_id, &instruction->span);
+    case TAC_INSN_READ_BYTE:
+        return translate_read_byte(allocator, program, instruction, diagnostics);
+    case TAC_INSN_WRITE_BYTE:
+        return translate_unary_effect(allocator, program, instruction,
+                                      TARGET_OP_WRITEB, diagnostics);
+    case TAC_INSN_LOAD_MEM:
+        return translate_load_mem(allocator, program, instruction, diagnostics);
+    case TAC_INSN_STORE_MEM:
+        return translate_store_mem(allocator, program, instruction, diagnostics);
+    case TAC_INSN_PRINT_INT:
+        return translate_unary_effect(allocator, program, instruction,
+                                      TARGET_OP_PRINTI, diagnostics);
+    case TAC_INSN_PRINT_BOOL:
+        return translate_unary_effect(allocator, program, instruction,
+                                      TARGET_OP_PRINTB, diagnostics);
     default:
         report_diag(diagnostics, DIAG_INTERNAL, &instruction->span,
                     "unsupported TAC opcode in code generation");
@@ -662,8 +795,14 @@ static bool generate_reg(const TacProgram *tac, const SemanticInfo *semantic,
     for (i = 0; i < tac->instruction_count; i++) {
         const SourceSpan *span = &tac->instructions[i].span;
         if (span->file != NULL && span->file[0] != '\0') {
-            snprintf(program->source_file, sizeof(program->source_file), "%s",
-                     span->file);
+            program->source_file = dup_string(span->file);
+            if (program->source_file == NULL) {
+                report_diag(diagnostics, DIAG_INTERNAL, NULL,
+                            "out of memory in code generation");
+                target_program_destroy(program);
+                free(program);
+                return false;
+            }
             break;
         }
     }
@@ -790,6 +929,10 @@ static const char *opcode_name(TargetOpcode opcode)
     case TARGET_OP_PRINTB: return "printb";
     case TARGET_OP_LABEL:  return "label";
     case TARGET_OP_HALT:   return "halt";
+    case TARGET_OP_READB:  return "readb";
+    case TARGET_OP_WRITEB: return "writeb";
+    case TARGET_OP_MLOAD:  return "mload";
+    case TARGET_OP_MSTORE: return "mstore";
     default:               return "?";
     }
 }
@@ -957,17 +1100,28 @@ bool target_write_map(const TargetProgram *program, const char *path)
 
 bool target_write_files(const TargetProgram *program, const char *base_path)
 {
-    char asm_path[512];
-    char map_path[512];
+    size_t base_len;
+    char *asm_path;
+    char *map_path;
+    bool ok;
     if (program == NULL || base_path == NULL)
         return false;
-    snprintf(asm_path, sizeof(asm_path), "%s.asm", base_path);
-    snprintf(map_path, sizeof(map_path), "%s.map.json", base_path);
-    if (!target_write_asm(program, asm_path))
-        return false;
-    if (!target_write_map(program, map_path)) {
-        remove(asm_path);
+    base_len = strlen(base_path);
+    asm_path = (char *)malloc(base_len + 5);
+    map_path = (char *)malloc(base_len + 10);
+    if (asm_path == NULL || map_path == NULL) {
+        free(asm_path);
+        free(map_path);
         return false;
     }
-    return true;
+    snprintf(asm_path, base_len + 5, "%s.asm", base_path);
+    snprintf(map_path, base_len + 10, "%s.map.json", base_path);
+    ok = target_write_asm(program, asm_path);
+    if (ok && !target_write_map(program, map_path)) {
+        remove(asm_path);
+        ok = false;
+    }
+    free(asm_path);
+    free(map_path);
+    return ok;
 }

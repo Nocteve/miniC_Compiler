@@ -1,6 +1,6 @@
 # MiniC 语言规格说明书
 
-版本：v1.0（课程设计基线）
+版本：v1.1
 
 ## 1. 文档目的与依据
 
@@ -53,7 +53,7 @@ int main()
 int  bool  true  false  if  else  while
 ```
 
-`main` 不作为普通关键字处理，但它必须出现在规定的程序入口位置。
+`main` 不作为普通关键字处理，但它必须出现在规定的程序入口位置。`read_byte`、`write_byte`、`load`、`store`、`printi` 和 `printb` 采用上下文相关内建语法：标识符后紧跟 `(` 时按内建操作解析，其他位置仍可作为普通标识符。
 
 ### 3.2 标识符
 
@@ -110,7 +110,7 @@ false
 支持的界符为：
 
 ```text
-{  }  (  )  ;
+{  }  (  )  ;  ,
 ```
 
 词法识别采用最长匹配原则，例如 `<=` 必须识别为一个运算符，不能拆分为 `<` 和 `=`。单个 `&`、单个 `|` 等字符不属于合法词法单元，应报告非法字符或非法运算符。
@@ -181,6 +181,8 @@ statement        = block
                  | ifStatement
                  | whileStatement
                  | assignmentStatement
+                 | ioStatement
+                 | memoryStatement
                  | emptyStatement ;
 
 ifStatement      = "if" "(" expression ")" statement
@@ -190,6 +192,12 @@ whileStatement   = "while" "(" expression ")" statement ;
 
 assignmentStatement
                  = IDENTIFIER "=" expression ";" ;
+
+ioStatement      = "write_byte" "(" expression ")" ";"
+                 | "printi" "(" expression ")" ";"
+                 | "printb" "(" expression ")" ";" ;
+
+memoryStatement  = "store" "(" expression "," expression ")" ";" ;
 
 emptyStatement   = ";" ;
 ```
@@ -230,6 +238,8 @@ primary          = INTEGER
                  | "true"
                  | "false"
                  | IDENTIFIER
+                 | "read_byte" "(" ")"
+                 | "load" "(" expression ")"
                  | "(" expression ")" ;
 ```
 
@@ -271,8 +281,7 @@ a + b * 2 < 10 && !flag || done
 - `return` 语句；
 - `for`、`do-while`、`switch`、`break`、`continue`；
 - 自增、自减、复合赋值和逗号表达式；
-- 浮点数、字符、字符串和指针；
-- 输入输出语句。
+- 浮点数、字符、字符串和指针。
 
 遇到这些结构时，编译器应在能够识别其来源的最早阶段给出明确错误，不需要继续生成后续中间代码。
 
@@ -299,8 +308,10 @@ MiniC 只有两种值类型：
 | `x == y`、`x != y` | `x`、`y` 类型相同 | `bool` |
 | `x && y`、`x \|\| y` | `x`、`y` 均为 `bool` | `bool` |
 | `!x` | `x` 为 `bool` | `bool` |
+| `read_byte()` | 无参数 | `int` |
+| `load(address)` | `address` 为 `int` | `int` |
 
-整数常量的类型为 `int`，`true` 和 `false` 的类型为 `bool`，变量表达式的类型由其声明决定。
+整数常量的类型为 `int`，`true` 和 `false` 的类型为 `bool`，变量表达式的类型由其声明决定。`write_byte(x)` 和 `printi(x)` 要求 `x` 为 `int`，`printb(x)` 要求 `x` 为 `bool`，`store(address, value)` 要求两个参数均为 `int`。这些操作作为语句使用，不产生值。
 
 以下表达式均应报告类型错误：
 
@@ -509,11 +520,19 @@ while (condition) {
 
 循环条件在每次迭代前重新求值。当前语言没有 `break` 和 `continue`。
 
-### 7.6 程序终止与执行结果
+### 7.6 字节输入输出与地址内存
+
+`read_byte()` 从标准输入依次读取字节，正常结果为 `0～255`，输入结束时返回 `-1`。`write_byte(x)` 将 `x` 对应的字节写入标准输出，不附加换行，`x` 必须位于 `0～255`。`printi(x)` 和 `printb(x)` 分别输出整数和布尔值并换行。
+
+目标机提供独立的线性 `int32` 内存，地址从 0 开始按字编号，所有单元初始为 0。`load(address)` 读取一个单元，`store(address, value)` 写入一个单元。`address + 1` 指向下一个 32 位单元。负地址和越界访问产生运行时错误。
+
+输入输出及内存写入按源程序顺序执行。除输入结束外，宿主输入输出失败也会产生运行时错误。
+
+### 7.7 程序终止与执行结果
 
 程序执行到 `main` 最外层语句块末尾时正常终止，退出状态为 0。
 
-由于当前语言没有输入输出语句和 `return` 语句，虚拟机至少输出：
+虚拟机至少输出：
 
 - 执行状态：成功或运行时错误；
 - 正常终止时的退出状态 0；
@@ -582,7 +601,10 @@ int main()
 当前定义的运行时错误包括：
 
 - 除数为零；
-- 整数算术溢出。
+- 整数算术溢出；
+- 输出字节超出 `0～255`；
+- 内存地址为负或超出目标机内存容量；
+- 宿主输入输出失败。
 
 只有实际执行到相应运算时才产生运行时错误。位于未执行分支中的除零或溢出运算不影响程序运行。
 

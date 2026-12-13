@@ -68,6 +68,10 @@ diff -u expected/program2.asm "$BUILD/program2.asm"
 report $? "program2.asm matches golden"
 diff -u expected/program2.map.json "$BUILD/program2.map.json"
 report $? "program2.map.json matches golden"
+diff -u expected/program3.asm "$BUILD/program3.asm"
+report $? "program3.asm matches golden"
+diff -u expected/program3.map.json "$BUILD/program3.map.json"
+report $? "program3.map.json matches golden"
 
 # ---- 3. 构建 Rust 虚拟机 ----
 cargo build --manifest-path "$VM_DIR/Cargo.toml" -q

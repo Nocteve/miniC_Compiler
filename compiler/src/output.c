@@ -96,7 +96,7 @@ static bool ast_write_node(JsonBuffer *json, const AstNode *node, const Semantic
               json_uint_value(json, node->id) && json_key(json, "span") &&
               json_span_value(json, &node->span);
 
-    if (ok && semantic && node->id <= semantic->node_count) {
+    if (ok && semantic && node->id < semantic->node_count) {
         MinicType type = semantic->node_types[node->id];
         SymbolId symbol = semantic->node_symbols[node->id];
         ScopeId scope = semantic->node_scopes[node->id];
@@ -178,6 +178,34 @@ static bool ast_write_node(JsonBuffer *json, const AstNode *node, const Semantic
             ok = ok && json_key(json, "operator") && json_string_value(json, ast_binary_op_symbol(value->op)) &&
                  json_key(json, "lhs") && ast_write_node(json, value->lhs, semantic) &&
                  json_key(json, "rhs") && ast_write_node(json, value->rhs, semantic);
+            break;
+        }
+        case AST_READ_BYTE:
+            break;
+        case AST_LOAD: {
+            const AstLoad *value = (const AstLoad *)node;
+            ok = ok && json_key(json, "address") && ast_write_node(json, value->address, semantic);
+            break;
+        }
+        case AST_WRITE_BYTE: {
+            const AstWriteByte *value = (const AstWriteByte *)node;
+            ok = ok && json_key(json, "value") && ast_write_node(json, value->value, semantic);
+            break;
+        }
+        case AST_STORE: {
+            const AstStore *value = (const AstStore *)node;
+            ok = ok && json_key(json, "address") && ast_write_node(json, value->address, semantic) &&
+                 json_key(json, "value") && ast_write_node(json, value->value, semantic);
+            break;
+        }
+        case AST_PRINT_INT: {
+            const AstPrintInt *value = (const AstPrintInt *)node;
+            ok = ok && json_key(json, "value") && ast_write_node(json, value->value, semantic);
+            break;
+        }
+        case AST_PRINT_BOOL: {
+            const AstPrintBool *value = (const AstPrintBool *)node;
+            ok = ok && json_key(json, "value") && ast_write_node(json, value->value, semantic);
             break;
         }
         default:
